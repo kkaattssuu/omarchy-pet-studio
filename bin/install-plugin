@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+id="$(jq -er '.id' "$root/manifest.json")"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+app="$HOME/.local/bin/omarchy-pet-studio"
+plugin="$config/plugins/$id"
+stage="$(mktemp -d)"
+trap 'rm -rf -- "$stage"' EXIT
+
+cp -- "$root"/{manifest.json,BarWidget.qml,Panel.qml} "$stage/"
+cp -R -- "$root/i18n" "$stage/"
+omarchy plugin validate "$stage"
+"$root/bin/build"
+
+install -Dm755 "$root/build/omarchy-pet-studio" "$app"
+install -Dm644 "$root/assets/icon.png" "$data/icons/hicolor/256x256/apps/omarchy-pet-studio.png"
+old_icon="$data/icons/hicolor/scalable/apps/omarchy-pet-studio.svg"
+if cmp -s "$root/assets/icon.svg" "$old_icon"; then
+    rm -- "$old_icon"
+fi
+sed "s|^Exec=.*|Exec=\"$app\" open|" "$root/pkgbuild/omarchy-pet-studio.desktop" > "$stage/pet-studio.desktop"
+install -Dm644 "$stage/pet-studio.desktop" "$data/applications/omarchy-pet-studio.desktop"
+
+for file in BarWidget.qml Panel.qml manifest.json; do
+    install -Dm644 "$stage/$file" "$plugin/$file"
+done
+for catalog in "$stage"/i18n/*.json; do
+    install -Dm644 "$catalog" "$plugin/i18n/${catalog##*/}"
+done
+omarchy-shell shell rescanPlugins
+for attempt in {1..30}; do
+    if omarchy-shell shell listPlugins | jq -e --arg id "$id" 'any(.[]; .id == $id)' >/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+omarchy plugin enable "$id"

@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/">
+    <file>Main.qml</file>
+    <file alias="icon.png">../assets/icon.png</file>
+  </qresource>
+</RCC>

@@ -1,0 +1,7 @@
+{
+  "name": "Pet Studio",
+  "toggle": "Show or hide desktop pet",
+  "studio": "Open Pet Studio",
+  "preferences": "Pet preferences",
+  "error": "Could not run Pet Studio."
+}

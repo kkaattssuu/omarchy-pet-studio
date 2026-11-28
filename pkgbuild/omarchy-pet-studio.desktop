@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Omarchy Pet Studio
+Comment=Import and animate desktop pets
+Name[vi]=Omarchy Pet Studio
+Comment[vi]=Nhập và tạo hoạt ảnh cho thú cưng trên màn hình
+Exec=omarchy-pet-studio open
+Icon=omarchy-pet-studio
+Terminal=false
+Categories=Utility;

@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+app="$root/build/omarchy-pet-studio"
+stage="$(mktemp -d)"
+trap 'rm -rf -- "$stage"' EXIT
+export XDG_DATA_HOME="$stage/data"
+export XDG_CONFIG_HOME="$stage/config"
+export XDG_RUNTIME_DIR="$stage/runtime"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+python - "$stage" <<'PY'
+import json
+from pathlib import Path
+import struct
+import sys
+import zipfile
+import zlib
+
+root = Path(sys.argv[1])
+counts = (6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8)
+
+def chunk(name, data):
+    return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+def atlas(rows, blank=False):
+    width, height = 1536, rows * 208
+    pixels = bytearray((width * 4 + 1) * height)
+    for row, count in enumerate(counts[:rows]):
+        for column in range(count):
+            if blank and row == column == 0:
+                continue
+            for offset in range(40):
+                y = row * 208 + 74 + offset
+                x = (width * 4 + 1) * y + 1 + (column * 192 + 74) * 4
+                pixels[x:x + 160] = bytes((128, 80, 245, 255)) * 40
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+folder = root / "example.codex-pet"
+folder.mkdir()
+manifest = json.dumps({"displayName": "Test Pet", "spritesheetPath": "spritesheet.png"})
+(folder / "pet.json").write_text(manifest)
+(folder / "spritesheet.png").write_bytes(atlas(9))
+(root / "look.png").write_bytes(atlas(11))
+(root / "blank.png").write_bytes(atlas(9, blank=True))
+with zipfile.ZipFile(root / "example.zip", "w") as archive:
+    archive.write(folder / "pet.json", "example.codex-pet/pet.json")
+    archive.write(folder / "spritesheet.png", "example.codex-pet/spritesheet.png")
+(folder / "invalid").mkdir()
+(folder / "invalid" / "pet.json").write_text(json.dumps({"spritesheetPath": "../spritesheet.png"}))
+PY
+[[ "$("$app" check "$stage/example.codex-pet")" == "Test Pet" ]]
+[[ "$("$app" check "$stage/example.codex-pet/pet.json")" == "Test Pet" ]]
+[[ "$("$app" check "$stage/example.zip")" == "Test Pet" ]]
+[[ "$("$app" check "$stage/look.png" --json)" == '{"lookDirections":16,"name":"look"}' ]]
+installed="$("$app" import "$stage/example.zip")"
+[[ "$("$app" check "$installed")" == "Test Pet" ]]
+if "$app" check "$stage/blank.png" || "$app" check "$stage/example.codex-pet/invalid"; then
+    exit 1
+fi
+mkdir "$stage/agents"
+cat > "$stage/agents/codex" <<'AGENT'
+#!/bin/sh
+case "${0##*/}:$1" in
+    codex:exec|opencode:run|claude:--print|kilo:run|custom-pet:--write) ;;
+    *) exit 1 ;;
+esac
+# The noninteractive agent must receive EOF without waiting for Studio to exit.
+input="$(timeout 2s cat)" || exit 1
+test -z "$input" || exit 1
+cp -- "$PET_TEST_FIXTURE/pet.json" "$PET_TEST_FIXTURE/spritesheet.png" .
+AGENT
+chmod +x "$stage/agents/codex"
+ln -s codex "$stage/agents/opencode"
+ln -s codex "$stage/agents/claude"
+ln -s codex "$stage/agents/custom-pet"
+export MISE_DATA_DIR="$stage/mise"
+mkdir -p "$MISE_DATA_DIR/shims" "$MISE_DATA_DIR/installs/npm-kilocode-cli/latest/node_modules/.bin"
+ln -s "$stage/agents/codex" "$MISE_DATA_DIR/shims/amp"
+ln -s "$stage/agents/codex" "$MISE_DATA_DIR/installs/npm-kilocode-cli/latest/node_modules/.bin/kilo"
+mkdir -p "$XDG_CONFIG_HOME/omarchy-pet-studio"
+cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/agents.json" <<'JSON'
+[{"id":"custom","label":"Custom Test Agent","command":"custom-pet","args":["--write","{prompt}"]}]
+JSON
+export PET_TEST_FIXTURE="$stage/example.codex-pet"
+agent_path="$stage/agents:$MISE_DATA_DIR/shims:/usr/bin"
+PATH="$agent_path" "$app" agents --json |
+    jq -e '[.[].id] | contains(["codex","opencode","claude","kilo","custom"]) and (index("amp") | not)' >/dev/null
+for agent in codex opencode claude kilo custom; do
+    generated="$(PATH="$agent_path" "$app" generate "$agent" "A fixture pet")"
+    [[ "$("$app" check "$generated")" == "Test Pet" ]]
+done
+echo "Pet bundle and generation checks passed."
+
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" overlay "$installed" &
+overlay_pid=$!
+trap '"$app" stop >/dev/null 2>&1 || true; wait "$overlay_pid" || true; rm -rf -- "$stage"' EXIT
+for attempt in {1..30}; do
+    [[ -S "$XDG_RUNTIME_DIR/omarchy-pet-studio.sock" ]] && break
+    sleep 0.1
+done
+
+assert_activity() {
+    local expected="$1"
+    for attempt in {1..20}; do
+        [[ "$("$app" activity)" == "$expected" ]] && return 0
+        sleep 0.05
+    done
+    "$app" activity
+    return 1
+}
+codex_event() {
+    printf '{"hook_event_name":"%s","session_id":"fixture","turn_id":"%s","last_assistant_message":"done"}' "$1" "$2" |
+        "$app" codex-hook
+}
+
+codex_event UserPromptSubmit current
+assert_activity '{"animation":"running","state":"running"}'
+codex_event PermissionRequest current
+assert_activity '{"animation":"waiting","state":"waiting"}'
+codex_event Stop older
+assert_activity '{"animation":"waiting","state":"waiting"}'
+"$app" activity second review
+assert_activity '{"animation":"waiting","state":"waiting"}'
+"$app" activity second complete
+assert_activity '{"animation":"waiting","state":"waiting"}'
+codex_event PostToolUse current
+assert_activity '{"animation":"running","state":"running"}'
+codex_event Stop current
+assert_activity '{"animation":"jumping","state":"idle"}'
+sleep 1
+assert_activity '{"animation":"","state":"idle"}'
+"$app" activity checks review
+assert_activity '{"animation":"review","state":"review"}'
+"$app" activity checks clear
+assert_activity '{"animation":"","state":"idle"}'
+
+node --input-type=module - "$root/integrations/opencode/server.js" <<'JS'
+import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+const { default: plugin } = await import(pathToFileURL(process.argv[2]));
+const app = process.argv[2].split("/integrations/")[0] + "/build/omarchy-pet-studio";
+function activity(animation, state) {
+    const status = JSON.parse(execFileSync(app, ["activity"], { encoding: "utf8" }));
+    assert.deepEqual(status, { animation, state });
+}
+await new Promise((resolve, reject) => {
+    const sessionID = "fixture";
+    plugin.setup({
+        event: {
+            async *subscribe() {
+                try {
+                    yield { type: "session.execution.started", data: { sessionID } };
+                    activity("running", "running");
+                    yield { type: "permission.asked", data: { sessionID, id: "first" } };
+                    yield { type: "form.created", data: { form: { sessionID, id: "second" } } };
+                    yield { type: "permission.replied", data: { permissionID: "first" } };
+                    activity("waiting", "waiting");
+                    yield { type: "form.replied", data: { formID: "second" } };
+                    activity("running", "running");
+                    yield { type: "session.execution.failed", data: { sessionID } };
+                    activity("failed", "idle");
+                    resolve();
+                } catch (error) {
+                    reject(error);
+                }
+            },
+        },
+    });
+});
+JS
+"$app" stop
+wait "$overlay_pid"
+echo "Codex and OpenCode activity checks passed."

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+app="$HOME/.local/bin/omarchy-pet-studio"
+if [[ ! -x "$app" ]]; then
+    app="$(command -v omarchy-pet-studio)"
+fi
+
+opencode="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+plugin="$opencode/plugins/omarchy-pet-studio-activity"
+install -Dm644 "$root/integrations/opencode/package.json" "$plugin/package.json"
+install -Dm644 "$root/integrations/opencode/server.js" "$plugin/server.js"
+
+python - "$app" "${CODEX_HOME:-$HOME/.codex}/hooks.json" <<'PYTHON'
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import sys
+import tempfile
+
+app, hooks_file = sys.argv[1:]
+hooks_path = Path(hooks_file).resolve()
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        shutil.copy2(path, path.with_name(f"{path.name}.before-pet-studio-{stamp}.bak"))
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as output:
+        temp_path = Path(output.name)
+        try:
+            if path.exists():
+                os.fchmod(output.fileno(), path.stat().st_mode & 0o777)
+            output.write(text)
+            output.flush()
+            temp_path.replace(path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+existing = json.loads(hooks_path.read_text()) if hooks_path.exists() else {}
+hooks = existing.setdefault("hooks", {})
+command = shlex.join([app, "codex-hook"])
+handler = {"type": "command", "command": command, "timeout": 1}
+changed = False
+for name in ("UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop", "Interrupt", "SessionEnd"):
+    groups = hooks.setdefault(name, [])
+    if not any(hook.get("command") == command for group in groups for hook in group.get("hooks", [])):
+        groups.append({"hooks": [handler]})
+        changed = True
+if changed:
+    write(hooks_path, json.dumps(existing, indent=2) + "\n")
+print(f"Codex pet hooks configured in {hooks_path}")
+PYTHON
+printf 'OpenCode pet plugin installed in %s\n' "$plugin"

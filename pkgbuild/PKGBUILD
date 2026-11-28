@@ -1,0 +1,24 @@
+pkgname=omarchy-pet-studio
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Animated desktop pets for Omarchy and Hyprland'
+arch=('x86_64' 'aarch64')
+license=('LicenseRef-AllRightsReserved')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'qt6-imageformats' 'libarchive' 'layer-shell-qt' 'xdg-desktop-portal')
+makedepends=('gcc' 'make')
+optdepends=('codex: generate pets using Codex' 'opencode: generate pets using OpenCode')
+source=('omarchy-pet-studio.tar.gz')
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname"
+  bin/build
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  install -Dm755 "build/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "pkgbuild/$pkgname.desktop" "$pkgdir/usr/share/applications/$pkgname.desktop"
+  install -Dm644 assets/icon.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/$pkgname.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

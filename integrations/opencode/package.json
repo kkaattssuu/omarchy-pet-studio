@@ -1,0 +1,6 @@
+{
+  "name": "omarchy-pet-studio-activity",
+  "version": "0.2.0",
+  "type": "module",
+  "exports": { ".": "./server.js" }
+}

@@ -1,5 +1,113 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/icon.png" width="64" height="64" alt="">
 
-# omarchy-pet-studio
+# Omarchy Pet Studio
 
-Created in [T3 Code](https://t3.codes).
+A Qt Quick app for importing, making, and showing animated desktop pets on Omarchy. The pet lives on a Hyprland layer above other windows and stays up after you close the studio. Click the pet to wave, or drag it around the screen to move it. Imported sheets with look directions react to the pointer while it hovers over the pet.
+
+## Build and install
+
+On Omarchy, install `base-devel`, `qt6-base`, `qt6-declarative`, `qt6-wayland`, `qt6-imageformats`, `layer-shell-qt`, `libarchive`, and `xdg-desktop-portal` if needed.
+
+```sh
+bin/build
+build/omarchy-pet-studio
+```
+
+Run `bin/install` to build and install the Arch package. Open **Omarchy Pet Studio** from the app launcher. Select a pet in **My pets** to use the animation preview or show it on the desktop. **Ctrl+I** opens import, **Ctrl+N** opens generation, **Ctrl+,** opens preferences, and **Ctrl+Q** closes the studio.
+
+## Omarchy shell plugin
+
+Clone the private repository with a GitHub account that has access. Run `bin/install-plugin` from the checkout to build and install the studio for your user. The script installs the CLI, icon, and launcher entry, validates the plugin, and enables **Pet Studio** in the Omarchy bar. Click the paw to show or hide your selected pet, open the studio, or open preferences.
+
+```sh
+gh repo clone vuhungthang/omarchy-pet-studio
+cd omarchy-pet-studio
+bin/install-plugin
+```
+
+The user install uses Bash and `jq` and needs no elevation. The optional Arch package installer uses `makepkg` and can request package manager privileges. The plugin runs in Quattro with user permissions and starts the companion app only when invoked. Model calls and tool permissions belong to the chosen agent CLI. The native import picker requires an XDG desktop portal FileChooser backend.
+
+The root `manifest.json`, `BarWidget.qml`, and `Panel.qml` follow the [Omarchy plugin development guide](https://plugins.omarchy.org/develop.html). The panel runs within Omarchy’s existing shell. The Qt companion handles the pet overlay, imports, and generation.
+
+```sh
+omarchy plugin validate .
+omarchy bar move io.github.vuhungthang.pet-studio --section right
+omarchy-shell shell summon io.github.vuhungthang.pet-studio '{}'
+omarchy-shell shell hide io.github.vuhungthang.pet-studio
+omarchy plugin disable io.github.vuhungthang.pet-studio
+```
+
+To remove the shell widget, run `omarchy plugin remove io.github.vuhungthang.pet-studio`. A user install leaves the launcher entry and binary available. To remove those too, stop the overlay and remove the installed user files.
+
+```sh
+omarchy-pet-studio stop
+rm -f -- ~/.local/bin/omarchy-pet-studio \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/applications/omarchy-pet-studio.desktop" \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps/omarchy-pet-studio.png"
+```
+
+Use the package manager to remove an Arch package install. Both removal paths preserve your pet library and preferences. If you opted into agent hooks, remove the Pet Studio command entries from Codex's `hooks.json` and the `omarchy-pet-studio-activity` plugin directory from OpenCode's configuration to disconnect them.
+
+Run `bin/test` after building. The test suite also uses Python, Node.js, and `jq`.
+
+## Desktop pet preferences
+
+- **Pet size** adjusts the live overlay from 72 to 240 px wide. **Reset size** restores 144 px.
+- **Screen position** lets you drag your pet anywhere on its current display. Choose **Move to corner** to snap it back to a preset. The studio remembers the dropped position across restarts.
+- **Reduce pet motion** displays a still frame. Right-click the desktop pet to hide it.
+- To use a global keybinding, bind `omarchy-pet-studio toggle` in Hyprland. The plugin does not assign a key combination.
+
+The [ChatGPT Pets guide](https://learn.chatgpt.com/docs/pets) documents desktop pet selection, show and hide, size and reset, draggable placement, a customizable global shortcut, and OS-level reduced motion. ChatGPT also provides Mini, Quick Chat and a thread activity tray. Pet Studio supports dragging within the current display, corner presets, and a local motion switch, with the bar panel as its desktop control.
+
+## Import a pet
+
+- Local Codex pets under `${CODEX_HOME:-~/.codex}/pets` show up in the Library. Click one to copy it into the studio library.
+- In **Import**, select **Choose file…** for a `pet.json`, ZIP, PNG, or WebP, or **Choose folder…** for a `.codex-pet` bundle directory. You can also drop the file or directory onto the preview or enter a path manually.
+- For a ChatGPT Work pet, download the transparent PNG or WebP sprite sheet from Library and import the local file. Both the nine-row and eleven-row formats work. A standalone sheet takes its name from the filename.
+- Select an animation to preview, then click **Show on desktop**. **Hide** stops the overlay.
+
+Imported pets live in `${XDG_DATA_HOME:-~/.local/share}/omarchy-pet-studio/omarchy-pet-studio/pets`. An import creates a new copy and leaves the source files intact. The importer follows Orca's [bundle manifest](https://github.com/stablyai/orca/blob/main/src/main/ipc/pets/pet-bundle-manifest-schema.ts) and [Codex frame timing](https://github.com/stablyai/orca/blob/main/src/shared/pets/codex-pet-sprite-defaults.ts). Atlas cells are 192 × 208 pixels in eight columns, with either nine animation rows or nine animation rows plus two look-direction rows.
+
+## Generate a pet
+
+Choose a detected agent, describe an original pet, and click **Generate**. Studio checks PATH, common user bin directories, and installed mise tools when the dialog opens. **Refresh** scans again. The selected agent needs a configured model and permission to create files in the temporary workspace. The CLI receives the brief and works in a temporary directory. It can use an image tool available in its session or render original pixel art through code. The studio checks dimensions, transparency, and populated frames before saving the pet. Artwork and motion quality depend on the agent and model. Codex uses workspace-write sandboxing. Other adapters use their native headless flags and configured tool permissions. Claude Code, Devin, Gemini CLI, Grok, and Qwen Code use edit approval modes. GitHub Copilot gets write approval for the temporary workspace only. Detection confirms that the executable exists. Authentication, model access, and rendering tools are checked by the agent when you run it.
+
+During generation, Studio shows elapsed time, the last observed activity, and when the manifest and sprite sheet appear. Open **View agent output** to inspect recent CLI output. **Hide progress** keeps the job running. Reopen it from **Generation progress** in the header or with **Ctrl+N**.
+
+Built-in adapters cover Antigravity CLI, Amp, Claude Code, Codex, Crush, Cursor Agent, Devin, Gemini CLI, GitHub Copilot, Grok, Kilo Code, Kimi Code, OpenCode, Pi, and Qwen Code. Run `omarchy-pet-studio agents --json` to inspect your detected options.
+
+For another headless CLI or an executable in a custom location, add an entry to `${XDG_CONFIG_HOME:-~/.config}/omarchy-pet-studio/agents.json` and refresh. A unique `id` identifies the option. Use a command on PATH or an absolute executable path. Include `{prompt}` as its own argument. `{workspace}` expands to the temporary directory in any argument. Studio runs the executable directly.
+
+```json
+[
+  {
+    "id": "my-agent",
+    "label": "My Agent",
+    "command": "/absolute/path/to/my-agent",
+    "args": ["--print", "{prompt}"]
+  }
+]
+```
+
+## Agent activity
+
+After installing the studio, run `bin/install-agent-hooks` to register the user-level Codex hooks and the local OpenCode 2 plugin. Restart any open Codex session and use `/hooks` to review and trust the Pet Studio hooks. OpenCode discovers the local plugin from its configuration directory. Existing hooks are preserved.
+
+Keep your pet visible while you work. Codex reports submitted turns, approval requests, resumed tool work, completion, and interruptions. OpenCode reports execution start, permission and form requests, completion, errors, and interruptions. Waiting takes priority over other sessions. Completion and failure play once, then the pet returns to the state of any remaining work. Codex’s stop hook does not provide a failure outcome, so an empty stop clears the session. Events reach the pet over the local Unix socket and contain only a session identifier, an activity label and, for Codex, a turn identifier.
+
+You can report your own workflow stages with `omarchy-pet-studio activity SESSION EVENT`. Use a unique session name and one of `working`, `waiting`, `review`, `complete`, `failed`, or `clear`. For example, report `review` while a script runs its checks, then report `complete` on success or `failed` on error. Run `omarchy-pet-studio activity` to inspect the overlay’s current animation and aggregate state.
+
+## CLI
+
+```sh
+omarchy-pet-studio check ./example.codex-pet --json
+omarchy-pet-studio import ./example.codex-pet --json
+omarchy-pet-studio generate codex "A tiny lavender space cat" --json
+omarchy-pet-studio overlay ./example.codex-pet
+omarchy-pet-studio state running
+omarchy-pet-studio toggle
+omarchy-pet-studio wave
+omarchy-pet-studio stop
+```
+
+Run `overlay` in its own terminal or in the background. State names are `idle`, `running-right`, `running-left`, `waving`, `jumping`, `failed`, `waiting`, `running`, and `review`. Agents can set the state by calling the CLI.

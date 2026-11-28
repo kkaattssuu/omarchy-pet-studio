@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.vuhungthang.pet-studio",
+  "name": "Pet Studio",
+  "version": "0.2.0",
+  "author": "vuhungthang",
+  "license": "LicenseRef-AllRightsReserved",
+  "description": "Control your animated desktop pet from the Omarchy bar.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Pet Studio",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

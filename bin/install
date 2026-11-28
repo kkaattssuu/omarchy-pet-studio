@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+stage="$(mktemp -d)"
+trap 'rm -rf -- "$stage"' EXIT
+mkdir "$stage/omarchy-pet-studio"
+cp -R -- "$root"/{assets,bin,src,omarchy-pet-studio.pro,LICENSE} "$stage/omarchy-pet-studio/"
+mkdir "$stage/omarchy-pet-studio/pkgbuild"
+cp -- "$root/pkgbuild/omarchy-pet-studio.desktop" "$stage/omarchy-pet-studio/pkgbuild/"
+cp -- "$root/pkgbuild/PKGBUILD" "$stage/"
+cd "$stage"
+tar -czf omarchy-pet-studio.tar.gz omarchy-pet-studio
+makepkg "${@:--fsi}"
