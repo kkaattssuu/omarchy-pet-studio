@@ -19,13 +19,15 @@ Run `bin/install` to build and install the Arch package. Open **Omarchy Pet Stud
 
 ## Omarchy shell plugin
 
-Clone the private repository with a GitHub account that has access. Run `bin/install-plugin` from the checkout to build and install the studio for your user. The script installs the CLI, icon, and launcher entry, validates the plugin, and enables **Pet Studio** in the Omarchy bar. Click the paw to show or hide your selected pet, open the studio, or open preferences.
+Clone the repository and run `bin/install-plugin` from the checkout to build and install the companion app and shell plugin for your user. The script installs the CLI, icon, and launcher entry, validates the plugin, and enables **Pet Studio** in the Omarchy bar. Click the paw to show or hide your selected pet, open the studio, or open preferences.
 
 ```sh
-gh repo clone vuhungthang/omarchy-pet-studio
+git clone https://github.com/vuhungthang/omarchy-pet-studio.git
 cd omarchy-pet-studio
 bin/install-plugin
 ```
+
+If you install only the bar widget via `omarchy plugin add https://github.com/vuhungthang/omarchy-pet-studio.git --enable`, build and install the companion binary with `bin/install-plugin` (user-local) or `bin/install` (Arch package) so the widget can launch `omarchy-pet-studio`.
 
 The user install uses Bash and `jq` and needs no elevation. The optional Arch package installer uses `makepkg` and can request package manager privileges. The plugin runs in Quattro with user permissions and starts the companion app only when invoked. Model calls and tool permissions belong to the chosen agent CLI. The native import picker requires an XDG desktop portal FileChooser backend.
 
@@ -134,3 +136,7 @@ omarchy-pet-studio stop
 ```
 
 Run `overlay` in its own terminal or in the background. State names are `idle`, `running-right`, `running-left`, `waving`, `jumping`, `failed`, `waiting`, `running`, and `review`. Agents can set the state by calling the CLI.
+
+## License
+
+[MIT License](LICENSE)
