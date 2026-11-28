@@ -24,7 +24,7 @@ FilePicker::~FilePicker()
     }
 }
 
-void FilePicker::open(bool directory)
+void FilePicker::open(bool directory, const QString &title, const QString &acceptLabel)
 {
     if (busy())
         return;
@@ -46,11 +46,15 @@ void FilePicker::open(bool directory)
     }
 
     emit busyChanged();
+    const QString dialogTitle = title.isEmpty()
+        ? (directory ? tr("Choose a pet bundle folder") : tr("Choose a pet file"))
+        : title;
+    const QString buttonLabel = acceptLabel.isEmpty() ? tr("Import") : acceptLabel;
     const QVariantMap options{{"handle_token", token}, {"directory", directory},
                               {"multiple", false}, {"modal", true},
-                              {"accept_label", tr("Import")}};
+                              {"accept_label", buttonLabel}};
     auto call = QDBusMessage::createMethodCall(service, desktop, chooserInterface, "OpenFile");
-    call << QString() << (directory ? tr("Choose a pet bundle folder") : tr("Choose a pet file")) << options;
+    call << QString() << dialogTitle << options;
     auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(call, 10000), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, predicted](QDBusPendingCallWatcher *pending) {
         const QDBusPendingReply<QDBusObjectPath> reply = *pending;

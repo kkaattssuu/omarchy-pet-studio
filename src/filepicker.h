@@ -10,7 +10,7 @@ public:
     using QObject::QObject;
     ~FilePicker() override;
 
-    void open(bool directory);
+    void open(bool directory, const QString &title = {}, const QString &acceptLabel = {});
     bool busy() const { return !requestPath.isEmpty(); }
 
 signals:

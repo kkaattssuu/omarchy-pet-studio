@@ -17,34 +17,51 @@ struct AgentDefinition {
     QStringList commands;
     QString misePackage;
     QStringList arguments;
+    QStringList referenceArguments;
+    QStringList modelArguments;
 };
 
 QList<AgentDefinition> definitions()
 {
+    const QStringList modelFlag{"--model", "{model}"};
     return {
         {"codex", "Codex", {"codex"}, "codex",
-         {"exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "{prompt}"}},
-        {"opencode", "OpenCode", {"opencode"}, "opencode", {"run", "--", "{prompt}"}},
+         {"exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "{prompt}"},
+         {"exec", "--image", "{reference}", "--skip-git-repo-check", "--sandbox", "workspace-write", "{prompt}"},
+         modelFlag},
+        {"opencode", "OpenCode", {"opencode"}, "opencode",
+         {"run", "--auto", "--archived", "--", "{prompt}"},
+         {"run", "--auto", "--archived", "--file", "{reference}", "--", "{prompt}"},
+         modelFlag},
         {"claude", "Claude Code", {"claude"}, "claude",
-         {"--print", "--permission-mode", "acceptEdits", "{prompt}"}},
-        {"agy", "Antigravity CLI", {"agy"}, "antigravity-cli", {"--print", "{prompt}"}},
-        {"amp", "Amp", {"amp"}, "amp", {"--execute", "{prompt}"}},
+         {"--print", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Write,Edit,Bash", "{prompt}"},
+         {}, modelFlag},
+        {"agy", "Antigravity CLI", {"agy"}, "antigravity-cli",
+         {"--print", "--mode", "auto", "{prompt}"}, {}, modelFlag},
+        {"amp", "Amp", {"amp"}, "amp", {"--execute", "{prompt}"}, {}, {}},
         {"copilot", "GitHub Copilot", {"copilot"}, "copilot",
-         {"--allow-tool=write({workspace}/**)", "--prompt", "{prompt}"}},
-        {"crush", "Crush", {"crush"}, "crush", {"run", "--quiet", "{prompt}"}},
+         {"--allow-tool=write({workspace}/**)", "--prompt", "{prompt}"}, {}, {}},
+        {"crush", "Crush", {"crush"}, "crush", {"run", "--quiet", "{prompt}"}, {}, modelFlag},
         {"cursor-agent", "Cursor Agent", {"cursor-agent", "agent"}, "cursor-agent",
-         {"--print", "--trust", "{prompt}"}},
+         {"--print", "--trust", "{prompt}"}, {}, modelFlag},
         {"devin", "Devin", {"devin"}, "http-devin",
-         {"--permission-mode", "accept-edits", "--print", "{prompt}"}},
+         {"--permission-mode", "accept-edits", "--print", "{prompt}"}, {}, modelFlag},
         {"gemini", "Gemini CLI", {"gemini"}, "gemini",
-         {"--approval-mode", "auto_edit", "--prompt", "{prompt}"}},
+         {"--approval-mode", "auto_edit", "--prompt", "{prompt}"}, {}, modelFlag},
         {"grok", "Grok", {"grok"}, "grok",
-         {"--permission-mode", "acceptEdits", "--single", "{prompt}"}},
-        {"kilo", "Kilo Code", {"kilo", "kilocode"}, "npm-kilocode-cli", {"run", "{prompt}"}},
-        {"kimi", "Kimi Code", {"kimi"}, "npm-moonshot-ai-kimi-code", {"--prompt", "{prompt}"}},
-        {"pi", "Pi", {"pi"}, "pi", {"--print", "{prompt}"}},
+         {"--permission-mode", "acceptEdits", "--single", "{prompt}"}, {}, modelFlag},
+        {"kilo", "Kilo Code", {"kilo", "kilocode"}, "npm-kilocode-cli",
+         {"run", "--auto", "--", "{prompt}"},
+         {"run", "--auto", "--file", "{reference}", "--", "{prompt}"},
+         modelFlag},
+        {"kimi", "Kimi Code", {"kimi"}, "npm-moonshot-ai-kimi-code",
+         {"--yolo", "--prompt", "{prompt}"}, {}, modelFlag},
+        {"pi", "Pi", {"pi"}, "pi",
+         {"--print", "{prompt}"},
+         {"--print", "@{reference}", "{prompt}"},
+         modelFlag},
         {"qwen", "Qwen Code", {"qwen"}, "qwen",
-         {"--approval-mode", "auto-edit", "--prompt", "{prompt}"}},
+         {"--approval-mode", "auto-edit", "--prompt", "{prompt}"}, {}, modelFlag},
     };
 }
 
@@ -142,22 +159,95 @@ QList<AgentDefinition> customDefinitions()
         for (const auto &argument : values)
             if (argument.isString())
                 arguments.append(argument.toString());
-        if (arguments.size() == values.size() && arguments.contains("{prompt}"))
-            agents.append({id, label.left(80), {command}, {}, arguments});
+        QStringList referenceArguments;
+        bool validReferenceArgs = true;
+        if (config.contains("referenceArgs")) {
+            if (!config.value("referenceArgs").isArray()) {
+                validReferenceArgs = false;
+            } else {
+                const auto refValues = config.value("referenceArgs").toArray();
+                for (const auto &argument : refValues)
+                    if (argument.isString())
+                        referenceArguments.append(argument.toString());
+                validReferenceArgs = referenceArguments.size() == refValues.size()
+                                     && referenceArguments.contains("{prompt}");
+            }
+        }
+        QStringList modelArguments;
+        bool validModelArgs = true;
+        if (config.contains("modelArgs")) {
+            if (!config.value("modelArgs").isArray()) {
+                validModelArgs = false;
+            } else {
+                const auto modelValues = config.value("modelArgs").toArray();
+                for (const auto &argument : modelValues)
+                    if (argument.isString())
+                        modelArguments.append(argument.toString());
+                validModelArgs = modelArguments.size() == modelValues.size()
+                                 && std::any_of(modelArguments.cbegin(), modelArguments.cend(),
+                                                [](const QString &arg) { return arg.contains("{model}"); });
+            }
+        }
+        if (validReferenceArgs && validModelArgs && arguments.size() == values.size() && arguments.contains("{prompt}"))
+            agents.append({id, label.left(80), {command}, {}, arguments, referenceArguments, modelArguments});
     }
     return agents;
 }
+
+void appendUnique(QStringList &list, const QString &value)
+{
+    const auto cleaned = sanitizeModelName(value);
+    if (!cleaned.isEmpty() && !list.contains(cleaned))
+        list.append(cleaned);
+}
 }
 
-QStringList GenerationAgent::commandArguments(const QString &prompt, const QString &workspace) const
+QString sanitizeModelName(const QString &model)
 {
+    QString cleaned = model.trimmed().left(160);
+    if (cleaned.isEmpty() || cleaned.startsWith('-') || cleaned.contains('\n')
+        || cleaned.contains('\r') || cleaned.contains(QChar::Null)) {
+        return {};
+    }
+    return cleaned;
+}
+
+QStringList GenerationAgent::commandArguments(const QString &prompt, const QString &workspace,
+                                              const QString &referenceImage,
+                                              const QString &model) const
+{
+    const auto &templateArgs = (!referenceImage.isEmpty() && !referenceArguments.isEmpty())
+        ? referenceArguments
+        : arguments;
+    const auto cleanModel = sanitizeModelName(model);
+    QStringList expandedModel;
+    if (!cleanModel.isEmpty() && !modelArguments.isEmpty()) {
+        expandedModel.reserve(modelArguments.size());
+        for (auto arg : modelArguments) {
+            arg.replace("{model}", cleanModel);
+            expandedModel.append(arg);
+        }
+    }
+
+    const bool hasLeadingSubcommand = !templateArgs.isEmpty()
+        && !templateArgs.first().startsWith('-')
+        && templateArgs.first() != "{prompt}";
+    const int modelInsertIndex = hasLeadingSubcommand ? 1 : 0;
+
     QStringList result;
-    result.reserve(arguments.size());
-    for (auto argument : arguments) {
-        if (argument == "{prompt}")
+    result.reserve(templateArgs.size() + expandedModel.size());
+    for (int i = 0; i < templateArgs.size(); ++i) {
+        if (i == modelInsertIndex && !expandedModel.isEmpty())
+            result.append(expandedModel);
+        auto argument = templateArgs[i];
+        if (argument == "{prompt}") {
             result.append(prompt);
-        else
-            result.append(argument.replace("{workspace}", workspace));
+        } else {
+            argument.replace("{workspace}", workspace);
+            if (!referenceImage.isEmpty())
+                argument.replace("{reference}", referenceImage);
+            result.append(argument);
+        }
     }
     return result;
 }
@@ -182,15 +272,100 @@ QList<GenerationAgent> generationAgents()
     for (const auto &definition : candidates) {
         const auto executable = findAgent(definition, paths, miseRoot);
         if (!executable.isEmpty())
-            agents.append({definition.id, definition.label, executable, definition.arguments});
+            agents.append({definition.id, definition.label, executable,
+                           definition.arguments, definition.referenceArguments,
+                           definition.modelArguments});
     }
     return agents;
 }
 
-QVariantList generationAgentOptions(const QList<GenerationAgent> &agents)
+QVariantList generationAgentOptions(const QList<GenerationAgent> &agents,
+                                    const QHash<QString, QString> &savedModels)
 {
     QVariantList result;
-    for (const auto &agent : agents)
-        result.append(QVariantMap{{"id", agent.id}, {"label", agent.label}, {"executable", agent.executable}});
+    for (const auto &agent : agents) {
+        result.append(QVariantMap{
+            {"id", agent.id},
+            {"label", agent.label},
+            {"executable", agent.executable},
+            {"supportsModel", agent.supportsModel()},
+            {"model", sanitizeModelName(savedModels.value(agent.id))},
+        });
+    }
     return result;
+}
+
+QStringList cachedAgentModels(const GenerationAgent &agent)
+{
+    QStringList models;
+    if (agent.id == "codex") {
+        const QDir codexHome(qEnvironmentVariable("CODEX_HOME", QDir::homePath() + "/.codex"));
+        QFile file(codexHome.filePath("models_cache.json"));
+        if (file.open(QIODevice::ReadOnly)) {
+            const auto doc = QJsonDocument::fromJson(file.read(2 * 1024 * 1024)).object();
+            for (const auto &entry : doc.value("models").toArray()) {
+                const auto obj = entry.toObject();
+                const auto slug = obj.value("slug").toString();
+                if (slug == "codex-auto-review" || slug == "gpt-reserve")
+                    continue;
+                appendUnique(models, slug);
+            }
+        }
+    } else if (agent.id == "opencode") {
+        const auto stateHome = qEnvironmentVariable("XDG_STATE_HOME", QDir::homePath() + "/.local/state");
+        QFile file(QDir(stateHome).filePath("opencode/model.json"));
+        if (file.open(QIODevice::ReadOnly)) {
+            const auto doc = QJsonDocument::fromJson(file.read(256 * 1024)).object();
+            for (const auto &group : {"favorite", "recent"}) {
+                for (const auto &entry : doc.value(group).toArray()) {
+                    const auto obj = entry.toObject();
+                    const auto provider = obj.value("providerID").toString();
+                    const auto modelId = obj.value("modelID").toString();
+                    if (!provider.isEmpty() && !modelId.isEmpty())
+                        appendUnique(models, provider + "/" + modelId);
+                }
+            }
+        }
+    }
+    return models;
+}
+
+QStringList modelListCommand(const GenerationAgent &agent)
+{
+    if (agent.id == "opencode")
+        return {"models"};
+    if (agent.id == "cursor-agent")
+        return {"--list-models"};
+    if (agent.id == "devin")
+        return {"models"};
+    return {};
+}
+
+QStringList parseModelListOutput(const QString &agentId, const QString &output)
+{
+    static const QRegularExpression ansi(QStringLiteral("\\x1b\\[[0-?]*[ -/]*[@-~]"));
+    static const QRegularExpression openCodeModel(QStringLiteral("^[A-Za-z0-9._-]+/[A-Za-z0-9._:/#-]+$"));
+    static const QRegularExpression tokenPattern(QStringLiteral("^([A-Za-z0-9._:/#-]+)(?:\\s|$)"));
+    QString clean = output;
+    clean.remove(ansi);
+    clean.replace('\r', '\n');
+
+    QStringList models;
+    for (const auto &rawLine : clean.split('\n', Qt::SkipEmptyParts)) {
+        const auto line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith('#') || line.startsWith("Warning:"))
+            continue;
+        if (agentId == "opencode") {
+            if (openCodeModel.match(line).hasMatch())
+                appendUnique(models, line);
+        } else {
+            const auto match = tokenPattern.match(line);
+            if (match.hasMatch()) {
+                const auto candidate = match.captured(1);
+                if (candidate.size() >= 3 && !candidate.endsWith(':'))
+                    appendUnique(models, candidate);
+            }
+        }
+    }
+    return models;
 }

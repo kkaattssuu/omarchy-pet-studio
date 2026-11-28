@@ -21,6 +21,7 @@ struct Pet {
 
     static Pet load(const QString &path);
     QString install() const;
+    static QString remove(const QString &path);
     static QString library();
     static constexpr int cellWidth = 192;
     static constexpr int cellHeight = 208;

@@ -6,6 +6,8 @@
 #include <QCursor>
 #include <QHoverEvent>
 #include <QIcon>
+#include <QImageIOHandler>
+#include <QImageReader>
 #include <QStyleHints>
 #include <QMouseEvent>
 #include <QDir>
@@ -25,6 +27,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -436,10 +439,139 @@ static bool showOverlay(const QString &path)
     return process.startDetached();
 }
 
+static QString expandHomePath(QString path)
+{
+    path = path.trimmed();
+    if (path.startsWith("~/"))
+        path.replace(0, 1, QDir::homePath());
+    return path;
+}
+
+static QString removePetBundle(const QString &input)
+{
+    const auto path = expandHomePath(input);
+    const auto name = Pet::remove(path);
+    QSettings settings;
+    const auto active = settings.value("active").toString();
+    if (!active.isEmpty() && QDir::cleanPath(active) == QDir::cleanPath(path)) {
+        settings.remove("active");
+        settings.sync();
+        messageOverlay("{\"stop\":true}");
+    }
+    return name;
+}
+
+struct DecodedReference {
+    QString resolvedPath;
+    QByteArray format;
+    QImageIOHandler::Transformations transformation = QImageIOHandler::TransformationNone;
+    QImage image;
+};
+
+static bool loadReferenceImage(const QString &inputPath, DecodedReference *decoded, QString *error)
+{
+    constexpr qint64 maxReferenceBytes = 20 * 1024 * 1024;
+    const auto expanded = expandHomePath(inputPath);
+    if (expanded.isEmpty()) {
+        if (error)
+            *error = QCoreApplication::translate("Studio", "Choose a reference image file.");
+        return false;
+    }
+    const QFileInfo info(expanded);
+    if (!info.exists() || !info.isFile()) {
+        if (error)
+            *error = QCoreApplication::translate("Studio", "Could not open the reference image file.");
+        return false;
+    }
+    if (info.size() <= 0 || info.size() > maxReferenceBytes) {
+        if (error)
+            *error = QCoreApplication::translate("Studio", "The reference image is empty or exceeds the 20 MB size limit.");
+        return false;
+    }
+    QImageReader reader(info.absoluteFilePath());
+    reader.setDecideFormatFromContent(true);
+    reader.setAutoTransform(true);
+    if (!reader.canRead()) {
+        if (error)
+            *error = QCoreApplication::translate("Studio", "Choose a valid PNG, JPEG, WebP, or GIF image.");
+        return false;
+    }
+    const QByteArray format = reader.format().toLower();
+    const auto transformation = reader.transformation();
+    const QImage image = reader.read();
+    if (image.isNull() || image.size().isEmpty()) {
+        if (error)
+            *error = QCoreApplication::translate("Studio", "Choose a valid PNG, JPEG, WebP, or GIF image.");
+        return false;
+    }
+    if (decoded) {
+        decoded->resolvedPath = info.absoluteFilePath();
+        decoded->format = format;
+        decoded->transformation = transformation;
+        decoded->image = image;
+    }
+    return true;
+}
+
+static bool validateReferenceImage(const QString &inputPath, QString *resolvedPath, QString *error)
+{
+    DecodedReference decoded;
+    if (!loadReferenceImage(inputPath, &decoded, error))
+        return false;
+    if (resolvedPath)
+        *resolvedPath = decoded.resolvedPath;
+    return true;
+}
+
+static bool stageReferenceImage(const QString &inputPath, const QDir &workspace,
+                                QString *stagedPath, QString *stagedName, QString *error)
+{
+    DecodedReference decoded;
+    if (!loadReferenceImage(inputPath, &decoded, error))
+        return false;
+
+    QString extension;
+    if (decoded.transformation == QImageIOHandler::TransformationNone) {
+        if (decoded.format == "png" || decoded.format == "webp" || decoded.format == "gif")
+            extension = QString::fromLatin1(decoded.format);
+        else if (decoded.format == "jpeg" || decoded.format == "jpg")
+            extension = QStringLiteral("jpg");
+    }
+
+    if (!extension.isEmpty()) {
+        const QString name = QStringLiteral("reference.") + extension;
+        const QString destination = workspace.filePath(name);
+        if (!QFile::copy(decoded.resolvedPath, destination)) {
+            if (error)
+                *error = QCoreApplication::translate("Studio", "Could not copy the reference image into the workspace.");
+            return false;
+        }
+        if (stagedPath)
+            *stagedPath = destination;
+        if (stagedName)
+            *stagedName = name;
+        return true;
+    }
+
+    const QString name = QStringLiteral("reference.png");
+    const QString destination = workspace.filePath(name);
+    if (!decoded.image.save(destination, "PNG")) {
+        if (error)
+            *error = QCoreApplication::translate("Studio", "Could not prepare the reference image for the agent.");
+        return false;
+    }
+    if (stagedPath)
+        *stagedPath = destination;
+    if (stagedName)
+        *stagedName = name;
+    return true;
+}
+
 class Studio : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList pets READ pets NOTIFY petsChanged)
     Q_PROPERTY(QVariantList agents READ agents NOTIFY agentsChanged)
+    Q_PROPERTY(bool loadingModels READ loadingModels NOTIFY loadingModelsChanged)
     Q_PROPERTY(QString active READ active NOTIFY activeChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString accent READ accent NOTIFY accentChanged)
@@ -447,6 +579,11 @@ class Studio : public QObject {
     Q_PROPERTY(QVariantMap generation READ generation NOTIFY generationChanged)
     Q_PROPERTY(bool overlayVisible READ overlayVisible NOTIFY overlayVisibleChanged)
     Q_PROPERTY(bool choosingImport READ choosingImport NOTIFY choosingImportChanged)
+    Q_PROPERTY(bool choosingReference READ choosingReference NOTIFY choosingReferenceChanged)
+    Q_PROPERTY(QString referenceImage READ referenceImage NOTIFY referenceImageChanged)
+    Q_PROPERTY(QString referenceImageName READ referenceImageName NOTIFY referenceImageChanged)
+    Q_PROPERTY(QUrl referenceImageUrl READ referenceImageUrl NOTIFY referenceImageChanged)
+    Q_PROPERTY(QString referenceImageError READ referenceImageError NOTIFY referenceImageErrorChanged)
     Q_PROPERTY(int petWidth READ petWidth NOTIFY preferencesChanged)
     Q_PROPERTY(int petCorner READ petCorner NOTIFY preferencesChanged)
     Q_PROPERTY(bool reducedMotion READ reducedMotion NOTIFY preferencesChanged)
@@ -466,9 +603,46 @@ public:
             setStatus(message);
             emit importSelectionFinished(false);
         });
+        connect(&referencePicker, &FilePicker::busyChanged, this, &Studio::choosingReferenceChanged);
+        connect(&referencePicker, &FilePicker::chosen, this, [this](const QUrl &url) {
+            setReferenceImage(url.toLocalFile());
+        });
+        connect(&referencePicker, &FilePicker::failed, this, [this](const QString &message) {
+            setReferenceImageError(message);
+        });
         generator.setChildProcessModifier([] { setpgid(0, 0); });
         // Codex reads piped stdin before running, even when the brief is passed as an argument.
         generator.setStandardInputFile(QProcess::nullDevice());
+        modelLoader.setStandardInputFile(QProcess::nullDevice());
+        modelLoader.setProcessChannelMode(QProcess::MergedChannels);
+        modelLoaderTimeout.setSingleShot(true);
+        modelLoaderTimeout.setInterval(4500);
+        connect(&modelLoaderTimeout, &QTimer::timeout, this, [this] {
+            if (modelLoader.state() != QProcess::NotRunning)
+                modelLoader.kill();
+        });
+        connect(&modelLoader, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
+            modelLoaderTimeout.stop();
+            const auto agentId = loadingModelsForId;
+            loadingModelsForId.clear();
+            const auto output = QString::fromUtf8(modelLoader.readAll());
+            if (!agentId.isEmpty() && code == 0 && exit == QProcess::NormalExit) {
+                const auto parsed = parseModelListOutput(agentId, output);
+                auto list = discoveredModels.value(agentId);
+                for (const auto &model : parsed)
+                    if (!list.contains(model))
+                        list.append(model);
+                discoveredModels.insert(agentId, list);
+                loadedModelCommands.insert(agentId);
+                emit modelSuggestionsChanged(agentId);
+            }
+            emit loadingModelsChanged();
+        });
+        connect(&modelLoader, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+            modelLoaderTimeout.stop();
+            loadingModelsForId.clear();
+            emit loadingModelsChanged();
+        });
         themeTimer.setInterval(1500);
         connect(&themeTimer, &QTimer::timeout, this, &Studio::readTheme);
         readTheme();
@@ -511,6 +685,11 @@ public:
 
     ~Studio() override
     {
+        if (modelLoader.state() != QProcess::NotRunning) {
+            modelLoader.disconnect(this);
+            modelLoader.kill();
+            modelLoader.waitForFinished(500);
+        }
         if (generator.state() != QProcess::NotRunning) {
             generator.disconnect(this);
             stopAgent();
@@ -519,12 +698,85 @@ public:
     }
 
     QVariantList pets() const { return entries; }
-    QVariantList agents() const { return generationAgentOptions(availableAgents); }
+    QVariantList agents() const { return generationAgentOptions(availableAgents, savedAgentModels()); }
+    bool loadingModels() const { return !loadingModelsForId.isEmpty(); }
 
     Q_INVOKABLE void refreshAgents()
     {
         availableAgents = generationAgents();
         emit agentsChanged();
+    }
+
+    Q_INVOKABLE QString agentModel(const QString &agentId) const
+    {
+        if (agentId.isEmpty())
+            return {};
+        return sanitizeModelName(settings.value("generation/models/" + agentId).toString());
+    }
+
+    Q_INVOKABLE void setAgentModel(const QString &agentId, const QString &model)
+    {
+        if (agentId.isEmpty())
+            return;
+        const auto clean = sanitizeModelName(model);
+        const auto key = QStringLiteral("generation/models/") + agentId;
+        if (clean.isEmpty())
+            settings.remove(key);
+        else
+            settings.setValue(key, clean);
+        settings.sync();
+        emit agentsChanged();
+        emit modelSuggestionsChanged(agentId);
+    }
+
+    Q_INVOKABLE QStringList modelSuggestions(const QString &agentId) const
+    {
+        QStringList result;
+        const auto current = agentModel(agentId);
+        if (!current.isEmpty())
+            result.append(current);
+        const auto it = std::find_if(availableAgents.cbegin(), availableAgents.cend(),
+                                     [&agentId](const GenerationAgent &item) { return item.id == agentId; });
+        if (it != availableAgents.cend()) {
+            for (const auto &cached : cachedAgentModels(*it))
+                if (!result.contains(cached))
+                    result.append(cached);
+        }
+        for (const auto &model : discoveredModels.value(agentId))
+            if (!result.contains(model))
+                result.append(model);
+        return result;
+    }
+
+    Q_INVOKABLE void loadModelsForAgent(const QString &agentId, bool force = false)
+    {
+        if (agentId.isEmpty())
+            return;
+        if (availableAgents.isEmpty())
+            refreshAgents();
+        const auto it = std::find_if(availableAgents.cbegin(), availableAgents.cend(),
+                                     [&agentId](const GenerationAgent &item) { return item.id == agentId; });
+        if (it == availableAgents.cend())
+            return;
+        auto existing = discoveredModels.value(agentId);
+        for (const auto &cached : cachedAgentModels(*it))
+            if (!existing.contains(cached))
+                existing.append(cached);
+        discoveredModels.insert(agentId, existing);
+        emit modelSuggestionsChanged(agentId);
+
+        const auto cmdArgs = modelListCommand(*it);
+        if (cmdArgs.isEmpty() || (!force && loadedModelCommands.contains(agentId)))
+            return;
+        if (modelLoader.state() != QProcess::NotRunning) {
+            modelLoaderTimeout.stop();
+            modelLoader.kill();
+            modelLoader.waitForFinished(300);
+        }
+        loadingModelsForId = agentId;
+        emit loadingModelsChanged();
+        modelLoaderTimeout.start();
+        modelLoader.start(it->executable, cmdArgs);
     }
     QString active() const { return selected; }
     QString status() const { return notice; }
@@ -533,9 +785,10 @@ public:
 
     QVariantMap generation() const
     {
-        return {{"phase", generationPhase}, {"agent", generationAgent}, {"elapsed", elapsedSeconds},
-                {"quiet", quietSeconds}, {"manifest", manifestStamp.valid}, {"sheet", sheetStamp.valid},
-                {"log", agentLog()}, {"message", generationMessage}};
+        return {{"phase", generationPhase}, {"agent", generationAgent}, {"model", generationModel},
+                {"elapsed", elapsedSeconds}, {"quiet", quietSeconds}, {"manifest", manifestStamp.valid},
+                {"sheet", sheetStamp.valid}, {"log", agentLog()}, {"message", generationMessage},
+                {"reference", generationReference}};
     }
 
     Q_INVOKABLE void resetGeneration()
@@ -618,18 +871,82 @@ public:
         }
     }
 
+    Q_INVOKABLE bool deletePet(const QString &path)
+    {
+        try {
+            const auto name = removePetBundle(path);
+            if (!selected.isEmpty() && QDir::cleanPath(selected) == QDir::cleanPath(path)) {
+                selected.clear();
+                emit activeChanged();
+            }
+            refresh();
+            setStatus(tr("Deleted %1.").arg(name));
+            return true;
+        } catch (const std::exception &error) {
+            setStatus(QString::fromUtf8(error.what()));
+            return false;
+        }
+    }
+
     bool choosingImport() const { return filePicker.busy(); }
+    bool choosingReference() const { return referencePicker.busy(); }
+    QString referenceImage() const { return referencePath; }
+    QString referenceImageName() const { return referencePath.isEmpty() ? QString() : QFileInfo(referencePath).fileName(); }
+    QUrl referenceImageUrl() const { return referencePath.isEmpty() ? QUrl() : QUrl::fromLocalFile(referencePath); }
+    QString referenceImageError() const { return referenceError; }
 
     Q_INVOKABLE void chooseImport(bool directory)
     {
         filePicker.open(directory);
     }
 
+    Q_INVOKABLE void chooseReferenceImage()
+    {
+        setReferenceImageError({});
+        referencePicker.open(false, tr("Choose a reference image"), tr("Select"));
+    }
+
+    Q_INVOKABLE bool setReferenceImage(const QString &path)
+    {
+        QString resolved;
+        QString error;
+        if (!validateReferenceImage(path, &resolved, &error)) {
+            setReferenceImageError(error);
+            return false;
+        }
+        setReferenceImageError({});
+        if (referencePath != resolved) {
+            referencePath = resolved;
+            emit referenceImageChanged();
+        }
+        return true;
+    }
+
+    Q_INVOKABLE bool setReferenceImageUrl(const QUrl &url)
+    {
+        if (url.isLocalFile())
+            return setReferenceImage(url.toLocalFile());
+        setReferenceImageError(tr("Drop a local image file."));
+        return false;
+    }
+
+    Q_INVOKABLE void clearReferenceImage()
+    {
+        setReferenceImageError({});
+        if (!referencePath.isEmpty()) {
+            referencePath.clear();
+            emit referenceImageChanged();
+        }
+    }
+
+    Q_INVOKABLE void clearReferenceImageError()
+    {
+        setReferenceImageError({});
+    }
+
     Q_INVOKABLE bool importBundle(const QString &path)
     {
-        auto expanded = path.trimmed();
-        if (expanded.startsWith("~/"))
-            expanded.replace(0, 1, QDir::homePath());
+        const auto expanded = expandHomePath(path);
         return !expanded.isEmpty() && tryImportPath(expanded);
     }
 
@@ -660,15 +977,20 @@ public:
         setStatus(stopped ? tr("Desktop pet stopped.") : tr("The desktop pet is already hidden."));
     }
 
-    Q_INVOKABLE void generate(const QString &agent, const QString &idea)
+    Q_INVOKABLE void generate(const QString &agent, const QString &idea,
+                              const QString &reference = {}, const QString &modelOverride = {})
     {
-        if (busy() || idea.trimmed().isEmpty())
+        const auto trimmedIdea = idea.trimmed();
+        const auto trimmedReference = reference.trimmed();
+        if (busy() || (trimmedIdea.isEmpty() && trimmedReference.isEmpty()))
             return;
         cancelled = false;
         log.clear();
         manifestStamp = {};
         sheetStamp = {};
         generationAgent = agent;
+        generationModel.clear();
+        generationReference.clear();
         generationMessage.clear();
         elapsedSeconds = 0;
         quietSeconds = 0;
@@ -683,30 +1005,85 @@ public:
             return;
         }
         generationAgent = selectedAgent->label;
+        const auto cleanOverride = sanitizeModelName(modelOverride);
+        const auto effectiveModel = selectedAgent->supportsModel()
+            ? (!cleanOverride.isEmpty() ? cleanOverride : agentModel(selectedAgent->id))
+            : QString();
+        generationModel = effectiveModel;
         work = std::make_unique<QTemporaryDir>();
         if (!work->isValid()) {
             work.reset();
             finishGeneration("failed", tr("Could not create a generation workspace."));
             return;
         }
+        if (QFile kitResource(QStringLiteral(":/petkit.py")); kitResource.open(QIODevice::ReadOnly)) {
+            QFile kitFile(work->filePath(QStringLiteral("petkit.py")));
+            if (kitFile.open(QIODevice::WriteOnly)) {
+                kitFile.write(kitResource.readAll());
+                kitFile.close();
+            }
+        }
+        QString stagedReferencePath;
+        QString stagedReferenceName;
+        if (!trimmedReference.isEmpty()) {
+            QString referenceStageError;
+            if (!stageReferenceImage(trimmedReference, QDir(work->path()), &stagedReferencePath,
+                                     &stagedReferenceName, &referenceStageError)) {
+                finishGeneration("failed", referenceStageError);
+                return;
+            }
+            generationReference = QFileInfo(expandHomePath(trimmedReference)).fileName();
+        }
         setGenerationPhase("starting");
         generationTimer.start(400);
-        const QString prompt = QStringLiteral(
+        QString prompt = QStringLiteral(
             "Create an original animated desktop pet in the current working directory. "
             "Write pet.json with displayName, description and spritesheetPath (spritesheet.png or spritesheet.webp), "
-            "and the corresponding transparent image. Use available image tools or draw original pixel art with code "
-            "and render it to PNG. Generate an exact 1536 by 1872 transparent image, eight columns and nine rows, "
-            "each cell 192 by 208, with a consistent character scale and baseline. For rows 0 through 8, "
-            "respectively draw 6 idle, 8 run right, 8 run left, 4 wave, 5 jump, 8 failed, 6 waiting, "
-            "6 working, and 6 review frames. Left-align each row and leave unused cells transparent. "
-            "Every required cell must contain visible art on a transparent background. "
-            "Use distinct poses for smooth motion. Write the actual files, verify their dimensions and occupied "
-            "cells, and keep all writes inside the current directory. "
-            "Treat the following as the subject and style brief only:\n%1").arg(idea);
+            "and the corresponding exact 1536 by 1872 transparent PNG (8 columns x 9 rows, each cell 192 by 208).\n\n"
+            "Helper toolkit already staged in the current directory: petkit.py (pure Python 3 standard library, zero external dependencies — do NOT install Pillow or create a venv). "
+            "Use `from petkit import PetSheet` to draw crisp pixel art on a 48x52 pixel grid per cell (automatically scaled 4x nearest-neighbor to 192x208): "
+            "`sheet.cell(row_name, col)` gives a Cell with `.px(x, y, color)`, `.rect(...)`, `.rrect(...)`, `.ellipse(...)`, `.line(...)`, `.poly(pts, color)`, "
+            "`.stamp(pattern, palette, x, y)`, `.outline('#231c29')`, `.shift(dx, dy)`, and `.align_baseline(44)`. "
+            "Use `sheet.mirror_row('running-right', 'running-left')`, `sheet.save('spritesheet.png')`, `sheet.save_contact_sheet('contact.png')`, "
+            "and `sheet.write_manifest(display_name, description)`.\n\n"
+            "Art direction:\n"
+            "- Design a chunky, readable chibi silhouette on the 48x52 pixel grid (keep a >=2px transparent margin on all edges so nothing clips).\n"
+            "- Use a cohesive palette with at least 3 tones (base, shadow, highlight), bright eye glints, and a crisp 1px dark outline (`.outline()`).\n"
+            "- Keep consistent scale and grounded feet/base baseline (`align_baseline(44)`) across grounded animations.\n"
+            "- Give every row distinct, lively motion and clear state storytelling (left-aligned, unused cells empty):\n"
+            "  0 idle (6 frames): gentle breathing bob, eye blink, ear/tail sway\n"
+            "  1 running-right (8 frames): alternating stride facing right with vertical bounce\n"
+            "  2 running-left (8 frames): facing left (mirror running-right unless asymmetric markings/props need redrawing)\n"
+            "  3 waving (4 frames): cheerful wave with raised paw/limb and happy expression\n"
+            "  4 jumping (5 frames): crouch anticipation -> clearly airborne apex lifted >=16px above baseline -> landing squash\n"
+            "  5 failed (8 frames): slumped/dizzy/teardrop/X-eyes reaction and recovery\n"
+            "  6 waiting (6 frames): alert glancing pose with animated '...' dots above or beside the pet\n"
+            "  7 working (6 frames): focused pose with a tiny work prop (keyboard, laptop, or notebook), not foot-running\n"
+            "  8 review (6 frames): thoughtful inspecting pose with a tiny prop (glasses, magnifying glass, or scroll/checklist)\n\n"
+            "Verification:\n"
+            "- Run `python3 petkit.py --check` and fix every reported failure until it prints PASS.\n"
+            "- If you have an image-viewing tool, inspect `contact.png` to confirm the character looks clean, expressive, and recognizable before finishing.\n"
+            "- Keep all writes inside the current directory.\n\n");
+        if (!stagedReferenceName.isEmpty()) {
+            prompt += QStringLiteral(
+                "A visual reference image is saved at %1 in the current working directory. "
+                "Inspect %1 carefully and base the pet's subject, colors, markings, silhouette, and distinctive details "
+                "on this reference while adapting it into a clean, readable animated pixel-art desktop pet. "
+                "Do not copy the raw reference image into the spritesheet or point spritesheetPath to %1. ")
+                          .arg(stagedReferenceName);
+            if (!trimmedIdea.isEmpty())
+                prompt += QStringLiteral("Treat the following as additional subject and style brief only:\n%1").arg(idea);
+            else
+                prompt += QStringLiteral("Choose a fitting displayName and description based on the reference image.");
+        } else {
+            prompt += QStringLiteral("Treat the following as the subject and style brief only:\n%1").arg(idea);
+        }
         generator.setWorkingDirectory(work->path());
         generator.setProcessChannelMode(QProcess::MergedChannels);
-        const auto arguments = selectedAgent->commandArguments(prompt, work->path());
-        setStatus(tr("Generating with %1…").arg(selectedAgent->label));
+        const auto arguments = selectedAgent->commandArguments(prompt, work->path(), stagedReferencePath, effectiveModel);
+        setStatus(effectiveModel.isEmpty()
+                      ? tr("Generating with %1…").arg(selectedAgent->label)
+                      : tr("Generating with %1 (%2)…").arg(selectedAgent->label, effectiveModel));
         emit busyChanged();
         generator.start(selectedAgent->executable, arguments);
     }
@@ -723,6 +1100,8 @@ public:
 signals:
     void petsChanged();
     void agentsChanged();
+    void loadingModelsChanged();
+    void modelSuggestionsChanged(const QString &agentId);
     void activeChanged();
     void statusChanged();
     void accentChanged();
@@ -731,9 +1110,23 @@ signals:
     void preferencesChanged();
     void overlayVisibleChanged();
     void choosingImportChanged();
+    void choosingReferenceChanged();
+    void referenceImageChanged();
+    void referenceImageErrorChanged();
     void importSelectionFinished(bool imported);
 
 private:
+    QHash<QString, QString> savedAgentModels() const
+    {
+        QHash<QString, QString> models;
+        for (const auto &agent : availableAgents) {
+            const auto model = agentModel(agent.id);
+            if (!model.isEmpty())
+                models.insert(agent.id, model);
+        }
+        return models;
+    }
+
     void probeOverlay()
     {
         if (overlayProbe.state() == QLocalSocket::UnconnectedState)
@@ -878,6 +1271,14 @@ private:
         emit statusChanged();
     }
 
+    void setReferenceImageError(const QString &value)
+    {
+        if (referenceError == value)
+            return;
+        referenceError = value;
+        emit referenceImageErrorChanged();
+    }
+
     void readTheme()
     {
         QFile colors(QDir::homePath() + "/.local/state/omarchy/current/theme/colors.toml");
@@ -904,7 +1305,15 @@ private:
     QSettings settings;
     OverlayPreferences preferences;
     FilePicker filePicker;
+    FilePicker referencePicker;
+    QString referencePath;
+    QString referenceError;
     QProcess generator;
+    QProcess modelLoader;
+    QTimer modelLoaderTimeout;
+    QString loadingModelsForId;
+    QHash<QString, QStringList> discoveredModels;
+    QSet<QString> loadedModelCommands;
     QTimer themeTimer;
     QTimer overlayTimer;
     QLocalSocket overlayProbe;
@@ -915,6 +1324,8 @@ private:
     QTimer generationTimer;
     QString generationPhase;
     QString generationAgent;
+    QString generationModel;
+    QString generationReference;
     QString generationMessage;
     ArtifactStamp manifestStamp;
     ArtifactStamp sheetStamp;
@@ -1133,6 +1544,10 @@ int main(int argc, char **argv)
             fprintf(stderr, "Could not start the desktop pet.\n");
             return 1;
         }
+        if (command == "remove" && args.size() == 3) {
+            puts(removePetBundle(args[2]).toUtf8().constData());
+            return 0;
+        }
         if ((command == "check" || command == "import") && (args.size() == 3 || (args.size() == 4 && args[3] == "--json"))) {
             const auto pet = Pet::load(args[2]);
             QJsonObject result{{"name", pet.name}, {"lookDirections", pet.looks ? 16 : 0}};
@@ -1154,40 +1569,99 @@ int main(int argc, char **argv)
         }
         if (command == "agents" && (args.size() == 2 || (args.size() == 3 && args[2] == "--json"))) {
             const auto agents = generationAgents();
+            QSettings settings;
+            QHash<QString, QString> savedModels;
+            for (const auto &agent : agents) {
+                const auto model = sanitizeModelName(settings.value("generation/models/" + agent.id).toString());
+                if (!model.isEmpty())
+                    savedModels.insert(agent.id, model);
+            }
             if (args.value(2) == "--json")
-                puts(QJsonDocument(QJsonArray::fromVariantList(generationAgentOptions(agents)))
+                puts(QJsonDocument(QJsonArray::fromVariantList(generationAgentOptions(agents, savedModels)))
                          .toJson(QJsonDocument::Compact).constData());
             else
                 for (const auto &agent : agents)
                     printf("%s\t%s\n", agent.id.toUtf8().constData(), agent.label.toUtf8().constData());
             return 0;
         }
-        if (command == "generate" && (args.size() == 4 || (args.size() == 5 && args[4] == "--json")) &&
-            !args[3].trimmed().isEmpty()) {
-            Studio studio;
-            const auto previous = studio.active();
-            int status = 1;
-            QTimer::singleShot(0, &studio, [&] {
-                QObject::connect(&studio, &Studio::busyChanged, &studio, [&] {
-                    if (!studio.busy()) {
-                        status = studio.active() != previous ? 0 : 1;
-                        if (status != 0)
-                            fprintf(stderr, "%s\n", studio.status().toUtf8().constData());
-                        else if (args.value(4) == "--json")
-                            puts(QJsonDocument(QJsonObject{{"path", studio.active()}})
-                                     .toJson(QJsonDocument::Compact).constData());
-                        else
-                            puts(studio.active().toUtf8().constData());
+        if (command == "generate" && args.size() >= 4) {
+            const QString agentId = args[2];
+            QString brief;
+            QString reference;
+            QString model;
+            bool jsonOutput = false;
+            bool hasBrief = false;
+            bool hasReference = false;
+            bool hasModel = false;
+            bool valid = !agentId.trimmed().isEmpty();
+            for (int i = 3; i < args.size() && valid; ++i) {
+                const auto &arg = args[i];
+                if (arg == "--json") {
+                    valid = !jsonOutput;
+                    jsonOutput = true;
+                } else if (arg == "--reference") {
+                    if (hasReference || i + 1 >= args.size()) {
+                        valid = false;
+                    } else {
+                        reference = args[++i];
+                        hasReference = true;
+                    }
+                } else if (arg.startsWith("--reference=")) {
+                    if (hasReference) {
+                        valid = false;
+                    } else {
+                        reference = arg.mid(12);
+                        hasReference = true;
+                    }
+                } else if (arg == "--model") {
+                    if (hasModel || i + 1 >= args.size()) {
+                        valid = false;
+                    } else {
+                        model = args[++i];
+                        hasModel = true;
+                    }
+                } else if (arg.startsWith("--model=")) {
+                    if (hasModel) {
+                        valid = false;
+                    } else {
+                        model = arg.mid(8);
+                        hasModel = true;
+                    }
+                } else if (!hasBrief) {
+                    brief = arg;
+                    hasBrief = true;
+                } else {
+                    valid = false;
+                }
+            }
+            if (valid && hasModel && sanitizeModelName(model).isEmpty())
+                valid = false;
+            if (valid && (!brief.trimmed().isEmpty() || !reference.trimmed().isEmpty())) {
+                Studio studio;
+                const auto previous = studio.active();
+                int status = 1;
+                QTimer::singleShot(0, &studio, [&] {
+                    QObject::connect(&studio, &Studio::busyChanged, &studio, [&] {
+                        if (!studio.busy()) {
+                            status = studio.active() != previous ? 0 : 1;
+                            if (status != 0)
+                                fprintf(stderr, "%s\n", studio.status().toUtf8().constData());
+                            else if (jsonOutput)
+                                puts(QJsonDocument(QJsonObject{{"path", studio.active()}})
+                                         .toJson(QJsonDocument::Compact).constData());
+                            else
+                                puts(studio.active().toUtf8().constData());
+                            app.exit(status);
+                        }
+                    });
+                    studio.generate(agentId, brief, reference, model);
+                    if (!studio.busy() && status != 0) {
+                        fprintf(stderr, "%s\n", studio.status().toUtf8().constData());
                         app.exit(status);
                     }
                 });
-                studio.generate(args[2], args[3]);
-                if (!studio.busy() && status != 0) {
-                    fprintf(stderr, "%s\n", studio.status().toUtf8().constData());
-                    app.exit(status);
-                }
-            });
-            return app.exec();
+                return app.exec();
+            }
         }
         if (command == "open" && (args.size() <= 2 || (args.size() == 3 && args[2] == "--preferences"))) {
             QQuickStyle::setStyle("Material");
@@ -1199,7 +1673,7 @@ int main(int argc, char **argv)
             engine.load(QUrl("qrc:/Main.qml"));
             return engine.rootObjects().isEmpty() ? 1 : app.exec();
         }
-        puts("Usage: omarchy-pet-studio [open [--preferences] | check PATH [--json] | import PATH [--json] | agents [--json] | generate AGENT BRIEF [--json] | show | toggle | overlay PATH | stop | wave | state NAME | activity [SESSION EVENT]]");
+        puts("Usage: omarchy-pet-studio [open [--preferences] | check PATH [--json] | import PATH [--json] | remove PATH | agents [--json] | generate AGENT [BRIEF] [--model MODEL] [--reference PATH] [--json] | show | toggle | overlay PATH | stop | wave | state NAME | activity [SESSION EVENT]]");
         return command == "--help" ? 0 : 1;
     } catch (const std::exception &error) {
         fprintf(stderr, "%s\n", error.what());

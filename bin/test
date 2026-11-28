@@ -49,6 +49,18 @@ with zipfile.ZipFile(root / "example.zip", "w") as archive:
     archive.write(folder / "spritesheet.png", "example.codex-pet/spritesheet.png")
 (folder / "invalid").mkdir()
 (folder / "invalid" / "pet.json").write_text(json.dumps({"spritesheetPath": "../spritesheet.png"}))
+
+def sample_image(width=32, height=32):
+    pixels = bytearray((width * 4 + 1) * height)
+    for y in range(height):
+        row = (width * 4 + 1) * y + 1
+        pixels[row:row + width * 4] = bytes((240, 145, 70, 255)) * width
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+(root / "reference-cat.png").write_bytes(sample_image())
+(root / "not-an-image.txt").write_text("not an image")
 PY
 [[ "$("$app" check "$stage/example.codex-pet")" == "Test Pet" ]]
 [[ "$("$app" check "$stage/example.codex-pet/pet.json")" == "Test Pet" ]]
@@ -56,19 +68,90 @@ PY
 [[ "$("$app" check "$stage/look.png" --json)" == '{"lookDirections":16,"name":"look"}' ]]
 installed="$("$app" import "$stage/example.zip")"
 [[ "$("$app" check "$installed")" == "Test Pet" ]]
+removable="$("$app" import "$stage/example.zip")"
+[[ "$("$app" remove "$removable")" == "Test Pet" ]]
+[[ ! -e "$removable" ]]
+if "$app" remove "$stage/example.codex-pet" >/dev/null 2>&1; then
+    exit 1
+fi
+[[ -f "$stage/example.codex-pet/pet.json" ]]
 if "$app" check "$stage/blank.png" || "$app" check "$stage/example.codex-pet/invalid"; then
     exit 1
 fi
 mkdir "$stage/agents"
 cat > "$stage/agents/codex" <<'AGENT'
 #!/bin/sh
-case "${0##*/}:$1" in
-    codex:exec|opencode:run|claude:--print|kilo:run|custom-pet:--write) ;;
+name="${0##*/}"
+case "$name:$1" in
+    codex:exec|opencode:run|claude:--print|claude:--model|kilo:run|custom-pet:--write|custom-pet:--model) ;;
     *) exit 1 ;;
 esac
 # The noninteractive agent must receive EOF without waiting for Studio to exit.
 input="$(timeout 2s cat)" || exit 1
 test -z "$input" || exit 1
+test -f "./petkit.py" || exit 1
+
+has_flag() {
+    flag="$1"
+    shift
+    for arg in "$@"; do
+        [ "$arg" = "$flag" ] && return 0
+    done
+    return 1
+}
+has_pair() {
+    flag="$1"
+    val="$2"
+    shift 2
+    while [ $# -ge 2 ]; do
+        if [ "$1" = "$flag" ] && [ "$2" = "$val" ]; then
+            return 0
+        fi
+        shift
+    done
+    return 1
+}
+
+case "$name" in
+    opencode)
+        has_flag "--auto" "$@" && has_flag "--archived" "$@" || exit 1
+        ;;
+    kilo)
+        has_flag "--auto" "$@" || exit 1
+        ;;
+    claude)
+        has_pair "--allowedTools" "Read,Write,Edit,Bash" "$@" || exit 1
+        ;;
+esac
+
+if [ -n "${PET_TEST_EXPECT_MODEL:-}" ]; then
+    has_pair "--model" "$PET_TEST_EXPECT_MODEL" "$@" || exit 1
+else
+    ! has_flag "--model" "$@" || exit 1
+fi
+
+if [ -n "${PET_TEST_EXPECT_REF:-}" ]; then
+    test -f "./reference.png" || exit 1
+    ref="$PWD/reference.png"
+    case "$name" in
+        codex)
+            has_pair "--image" "$ref" "$@" || exit 1
+            ;;
+        opencode|kilo)
+            has_pair "--file" "$ref" "$@" && has_flag "--" "$@" || exit 1
+            ;;
+        custom-pet)
+            has_pair "--ref" "$ref" "$@" || exit 1
+            ;;
+    esac
+    eval "last=\${$#}"
+    case "$last" in
+        *reference.png*) ;;
+        *) exit 1 ;;
+    esac
+else
+    test ! -e "./reference.png" || exit 1
+fi
 cp -- "$PET_TEST_FIXTURE/pet.json" "$PET_TEST_FIXTURE/spritesheet.png" .
 AGENT
 chmod +x "$stage/agents/codex"
@@ -81,16 +164,113 @@ ln -s "$stage/agents/codex" "$MISE_DATA_DIR/shims/amp"
 ln -s "$stage/agents/codex" "$MISE_DATA_DIR/installs/npm-kilocode-cli/latest/node_modules/.bin/kilo"
 mkdir -p "$XDG_CONFIG_HOME/omarchy-pet-studio"
 cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/agents.json" <<'JSON'
-[{"id":"custom","label":"Custom Test Agent","command":"custom-pet","args":["--write","{prompt}"]}]
+[{"id":"custom","label":"Custom Test Agent","command":"custom-pet","args":["--write","{prompt}"],"referenceArgs":["--write","--ref","{reference}","{prompt}"],"modelArgs":["--model","{model}"]}]
 JSON
 export PET_TEST_FIXTURE="$stage/example.codex-pet"
 agent_path="$stage/agents:$MISE_DATA_DIR/shims:/usr/bin"
 PATH="$agent_path" "$app" agents --json |
     jq -e '[.[].id] | contains(["codex","opencode","claude","kilo","custom"]) and (index("amp") | not)' >/dev/null
+PATH="$agent_path" "$app" agents --json |
+    jq -e 'all(.[]; has("supportsModel") and has("model"))' >/dev/null
 for agent in codex opencode claude kilo custom; do
     generated="$(PATH="$agent_path" "$app" generate "$agent" "A fixture pet")"
     [[ "$("$app" check "$generated")" == "Test Pet" ]]
 done
+for agent in codex opencode claude kilo custom; do
+    generated="$(PET_TEST_EXPECT_MODEL="openai/gpt-6.2-sol" PATH="$agent_path" "$app" generate "$agent" "A fixture pet" --model "openai/gpt-6.2-sol")"
+    [[ "$("$app" check "$generated")" == "Test Pet" ]]
+done
+for agent in codex opencode claude kilo custom; do
+    generated="$(PET_TEST_EXPECT_REF=1 PET_TEST_EXPECT_MODEL="test-model" PATH="$agent_path" "$app" generate "$agent" "A fixture pet" --model=test-model --reference "$stage/reference-cat.png")"
+    [[ "$("$app" check "$generated")" == "Test Pet" ]]
+done
+# Verify saved per-agent model preference is picked up automatically and reported by agents --json.
+cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/omarchy-pet-studio.conf" <<'CONF'
+[generation]
+models\opencode=openai/gpt-6.2-sol
+CONF
+PATH="$agent_path" "$app" agents --json |
+    jq -e '.[] | select(.id == "opencode") | .model == "openai/gpt-6.2-sol"' >/dev/null
+generated_saved_model="$(PET_TEST_EXPECT_MODEL="openai/gpt-6.2-sol" PATH="$agent_path" "$app" generate opencode "Saved model test")"
+[[ "$("$app" check "$generated_saved_model")" == "Test Pet" ]]
+rm -f "$XDG_CONFIG_HOME/omarchy-pet-studio/omarchy-pet-studio.conf"
+generated_ref_only="$(PET_TEST_EXPECT_REF=1 PATH="$agent_path" "$app" generate codex --reference="$stage/reference-cat.png" --json | jq -r '.path')"
+[[ "$("$app" check "$generated_ref_only")" == "Test Pet" ]]
+[[ "$("$app" remove "$generated_ref_only")" == "Test Pet" ]]
+[[ ! -e "$generated_ref_only" ]]
+if "$app" show >/dev/null 2>&1; then
+    exit 1
+fi
+if PATH="$agent_path" "$app" generate codex "Bad ref" --reference "$stage/not-an-image.txt" >/dev/null 2>&1; then
+    exit 1
+fi
+if PATH="$agent_path" "$app" generate codex "Bad model" --model "--inject" >/dev/null 2>&1; then
+    exit 1
+fi
+
+# Verify bundled petkit.py builds valid pixel-art sheets and catches low-quality ones.
+python3 -B - "$root/src/petkit.py" "$stage/petkit-run" <<'PY'
+import importlib.util, subprocess, sys
+from pathlib import Path
+
+kit_path = Path(sys.argv[1])
+out_dir = Path(sys.argv[2])
+out_dir.mkdir(parents=True, exist_ok=True)
+spec = importlib.util.spec_from_file_location("petkit", kit_path)
+petkit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(petkit)
+
+sheet = petkit.PetSheet()
+for row_idx, (name, count) in enumerate(petkit.ROW_SPEC):
+    if name == "running-left":
+        continue
+    for i in range(count):
+        c = sheet.cell(name, i)
+        dy = -10 if (name == "jumping" and i == 2) else (-5 if (name == "jumping" and i in (1, 3)) else 0)
+        rx = 9 + (i % 3) - 1
+        ry = 8 + ((i + 1) % 2)
+        cx = 24 + ((i % 4) - 1 if name == "running-right" else 0)
+        c.ellipse(cx, 30 + dy, rx, ry, "#f09040")
+        if i % 3 != 0:
+            c.px(cx - 3, 28 + dy, "#ffffff")
+            c.px(cx + 3, 28 + dy, "#ffffff")
+        c.rect(12 + (i % 3), 26 + dy, 3, 3, "#d07030")
+        if name == "waving":
+            c.rect(34, 18 + (i % 3) * 2, 3, 7, "#f09040")
+        elif name == "failed":
+            c.rect(18, 34 + (i % 2), 12, 3, "#5070c0")
+        elif name == "waiting":
+            for dot in range((i % 3) + 1):
+                c.rect(18 + dot * 5, 10, 2, 2, "#80d0b0")
+        elif name == "working":
+            c.rect(17, 36, 14, 5, "#404858")
+            c.px(20 + (i % 6), 37, "#a0f0c0")
+        elif name == "review":
+            c.ellipse(23 + (i % 3), 27, 4, 4, "#90d8f8")
+        c.outline("#231c29")
+        if name != "jumping":
+            c.align_baseline(44)
+sheet.mirror_row("running-right", "running-left")
+sheet.save(out_dir / "spritesheet.png")
+sheet.save_contact_sheet(out_dir / "contact.png")
+sheet.write_manifest("Kit Pet", "Generated with petkit.", out_dir / "pet.json")
+
+assert (out_dir / "contact.png").stat().st_size > 1000
+ok, errors, _ = petkit.check_bundle(out_dir / "pet.json")
+assert ok, f"Expected petkit check to pass, got: {errors}"
+subprocess.check_call([sys.executable, str(kit_path), "--check", "--manifest", str(out_dir / "pet.json")])
+
+# A stationary sheet where jumping doesn't lift and rows duplicate idle must fail.
+bad = petkit.PetSheet()
+for _, (name, count) in enumerate(petkit.ROW_SPEC):
+    for i in range(count):
+        bad.cell(name, i).ellipse(24, 30, 8, 8, "#f09040")
+bad.save(out_dir / "bad.png")
+bad.write_manifest("Bad Pet", "Static.", out_dir / "bad.json", "bad.png")
+ok_bad, bad_errors, _ = petkit.check_bundle(out_dir / "bad.json")
+assert not ok_bad and len(bad_errors) >= 3, f"Expected bad sheet to fail, got: {bad_errors}"
+PY
+[[ "$("$app" check "$stage/petkit-run/pet.json")" == "Kit Pet" ]]
 echo "Pet bundle and generation checks passed."
 
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" overlay "$installed" &

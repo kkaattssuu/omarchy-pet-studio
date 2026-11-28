@@ -54,10 +54,15 @@ Run `bin/test` after building. The test suite also uses Python, Node.js, and `jq
 
 ## Desktop pet preferences
 
-- **Pet size** adjusts the live overlay from 72 to 240 px wide. **Reset size** restores 144 px.
-- **Screen position** lets you drag your pet anywhere on its current display. Choose **Move to corner** to snap it back to a preset. The studio remembers the dropped position across restarts.
+Open preferences from the **Preferences** header button, with **Ctrl+,**, or by running `omarchy-pet-studio open --preferences`.
+
+- **Pet size** adjusts the live overlay from 72 to 240 px wide. **Reset** appears beside the pixel readout whenever the size differs from 144 px and restores the default.
+- **Screen position** lets you drag your pet anywhere on its current display. Choose a corner and click **Move to corner** to snap it back to a preset. The studio remembers the dropped position across restarts.
 - **Reduce pet motion** displays a still frame. Right-click the desktop pet to hide it.
+- **Generation models** lets you pick or enter a preferred model side-by-side per detected agent (such as `openai/gpt-6.2-sol` for OpenCode or `gpt-6.2-sol` for Codex), with **Reset** to clear back to the agent’s default. Changes stay in sync with the **Generate a pet** dialog.
 - To use a global keybinding, bind `omarchy-pet-studio toggle` in Hyprland. The plugin does not assign a key combination.
+
+[![Desktop pet preferences dialog with pet size, screen position, and generation model selectors](docs/screenshots/preferences.png)](docs/screenshots/preferences.png)
 
 The [ChatGPT Pets guide](https://learn.chatgpt.com/docs/pets) documents desktop pet selection, show and hide, size and reset, draggable placement, a customizable global shortcut, and OS-level reduced motion. ChatGPT also provides Mini, Quick Chat and a thread activity tray. Pet Studio supports dragging within the current display, corner presets, and a local motion switch, with the bar panel as its desktop control.
 
@@ -66,13 +71,15 @@ The [ChatGPT Pets guide](https://learn.chatgpt.com/docs/pets) documents desktop 
 - Local Codex pets under `${CODEX_HOME:-~/.codex}/pets` show up in the Library. Click one to copy it into the studio library.
 - In **Import**, select **Choose file…** for a `pet.json`, ZIP, PNG, or WebP, or **Choose folder…** for a `.codex-pet` bundle directory. You can also drop the file or directory onto the preview or enter a path manually.
 - For a ChatGPT Work pet, download the transparent PNG or WebP sprite sheet from Library and import the local file. Both the nine-row and eleven-row formats work. A standalone sheet takes its name from the filename.
-- Select an animation to preview, then click **Show on desktop**. **Hide** stops the overlay.
+- Select an animation to preview, then click **Show on desktop**. **Hide pet** stops the overlay.
 
-Imported pets live in `${XDG_DATA_HOME:-~/.local/share}/omarchy-pet-studio/omarchy-pet-studio/pets`. An import creates a new copy and leaves the source files intact. The importer follows Orca's [bundle manifest](https://github.com/stablyai/orca/blob/main/src/main/ipc/pets/pet-bundle-manifest-schema.ts) and [Codex frame timing](https://github.com/stablyai/orca/blob/main/src/shared/pets/codex-pet-sprite-defaults.ts). Atlas cells are 192 × 208 pixels in eight columns, with either nine animation rows or nine animation rows plus two look-direction rows.
+Imported pets live in `${XDG_DATA_HOME:-~/.local/share}/omarchy-pet-studio/omarchy-pet-studio/pets`. Use the **✕** on a library row to delete an imported pet after confirming. Codex pets in the list are read-only sources, so they have no delete button. An import creates a new copy and leaves the source files intact. The importer follows Orca's [bundle manifest](https://github.com/stablyai/orca/blob/main/src/main/ipc/pets/pet-bundle-manifest-schema.ts) and [Codex frame timing](https://github.com/stablyai/orca/blob/main/src/shared/pets/codex-pet-sprite-defaults.ts). Atlas cells are 192 × 208 pixels in eight columns, with either nine animation rows or nine animation rows plus two look-direction rows.
 
 ## Generate a pet
 
-Choose a detected agent, describe an original pet, and click **Generate**. Studio checks PATH, common user bin directories, and installed mise tools when the dialog opens. **Refresh** scans again. The selected agent needs a configured model and permission to create files in the temporary workspace. The CLI receives the brief and works in a temporary directory. It can use an image tool available in its session or render original pixel art through code. The studio checks dimensions, transparency, and populated frames before saving the pet. Artwork and motion quality depend on the agent and model. Codex uses workspace-write sandboxing. Other adapters use their native headless flags and configured tool permissions. Claude Code, Devin, Gemini CLI, Grok, and Qwen Code use edit approval modes. GitHub Copilot gets write approval for the temporary workspace only. Detection confirms that the executable exists. Authentication, model access, and rendering tools are checked by the agent when you run it.
+Describe an original pet, optionally attach a reference image (via **Attach image…** or drag-and-drop; use **Change** or **✕** once attached), pick a detected **Agent** and **Model** under **Generation engine**, and click **Generate pet** (or press **Ctrl+Enter**). When a reference image is attached, the text description is optional. Studio checks PATH, common user bin directories, and installed mise tools when the dialog opens, and **↻ Refresh** scans again. Any model you choose or type is saved automatically per agent (with **Reset** to return to the agent’s default), stays synced with **Preferences**, and can also be overridden with `--model` on the CLI. The selected agent needs a configured model and permission to create files in the temporary workspace. Studio stages a zero-dependency pixel-art helper and quality validator (`petkit.py`) into the temporary workspace so every agent can render consistent 48 × 52 pixel art scaled 4× to 1536 × 1872 without installing Python packages. When you attach a reference image (PNG, JPEG, WebP, or GIF), Studio stages a copy inside the temporary workspace and attaches it natively for CLIs that support image flags (Codex, OpenCode, Kilo Code, and Pi) while also referencing it in the prompt for all agents. The studio checks dimensions, transparency, and populated frames before saving the pet. Artwork and motion quality depend on the agent and model. Codex uses workspace-write sandboxing. OpenCode runs with `--auto` and `--archived`. Claude Code receives scoped tool permissions (`Read,Write,Edit,Bash`) with edit approval. Other adapters use their native headless flags and configured tool permissions. Detection confirms that the executable exists. Authentication, model access, and rendering tools are checked by the agent when you run it.
+
+[![Generate a pet dialog with prompt input, attached reference image, and inline Agent and Model pickers](docs/screenshots/generate-pet.png)](docs/screenshots/generate-pet.png)
 
 During generation, Studio shows elapsed time, the last observed activity, and when the manifest and sprite sheet appear. Open **View agent output** to inspect recent CLI output. **Hide progress** keeps the job running. Reopen it from **Generation progress** in the header or with **Ctrl+N**.
 
@@ -82,7 +89,7 @@ During generation, Studio shows elapsed time, the last observed activity, and wh
 
 Built-in adapters cover Antigravity CLI, Amp, Claude Code, Codex, Crush, Cursor Agent, Devin, Gemini CLI, GitHub Copilot, Grok, Kilo Code, Kimi Code, OpenCode, Pi, and Qwen Code. Run `omarchy-pet-studio agents --json` to inspect your detected options.
 
-For another headless CLI or an executable in a custom location, add an entry to `${XDG_CONFIG_HOME:-~/.config}/omarchy-pet-studio/agents.json` and refresh. A unique `id` identifies the option. Use a command on PATH or an absolute executable path. Include `{prompt}` as its own argument. `{workspace}` expands to the temporary directory in any argument. Studio runs the executable directly.
+For another headless CLI or an executable in a custom location, add an entry to `${XDG_CONFIG_HOME:-~/.config}/omarchy-pet-studio/agents.json` and refresh. A unique `id` identifies the option. Use a command on PATH or an absolute executable path. Include `{prompt}` as its own argument. `{workspace}` expands to the temporary directory in any argument. Optionally add `referenceArgs` with `{reference}` to pass an attached reference image via a CLI flag, and `modelArgs` with `{model}` to enable per-agent model overrides. Studio runs the executable directly.
 
 ```json
 [
@@ -90,7 +97,9 @@ For another headless CLI or an executable in a custom location, add an entry to 
     "id": "my-agent",
     "label": "My Agent",
     "command": "/absolute/path/to/my-agent",
-    "args": ["--print", "{prompt}"]
+    "args": ["--print", "{prompt}"],
+    "referenceArgs": ["--print", "--image", "{reference}", "{prompt}"],
+    "modelArgs": ["--model", "{model}"]
   }
 ]
 ```
@@ -106,10 +115,18 @@ You can report your own workflow stages with `omarchy-pet-studio activity SESSIO
 ## CLI
 
 ```sh
+omarchy-pet-studio open
+omarchy-pet-studio open --preferences
+omarchy-pet-studio agents --json
 omarchy-pet-studio check ./example.codex-pet --json
 omarchy-pet-studio import ./example.codex-pet --json
+omarchy-pet-studio remove ~/.local/share/omarchy-pet-studio/omarchy-pet-studio/pets/PET_ID
 omarchy-pet-studio generate codex "A tiny lavender space cat" --json
+omarchy-pet-studio generate opencode "A tiny lavender space cat" --model openai/gpt-6.2-sol --json
+omarchy-pet-studio generate codex "Cute pixel art cat" --reference ./my-cat.jpg --json
+omarchy-pet-studio generate codex --reference ./my-cat.jpg --json
 omarchy-pet-studio overlay ./example.codex-pet
+omarchy-pet-studio show
 omarchy-pet-studio state running
 omarchy-pet-studio toggle
 omarchy-pet-studio wave

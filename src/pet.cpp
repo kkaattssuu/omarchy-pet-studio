@@ -227,6 +227,22 @@ QString Pet::library()
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/pets";
 }
 
+QString Pet::remove(const QString &path)
+{
+    const QFileInfo target(path);
+    require(target.isDir() && !target.isSymLink()
+                && QDir::cleanPath(target.absolutePath()) == QDir::cleanPath(library()),
+            QT_TRANSLATE_NOOP("Pet", "Only pets in your local library can be deleted."));
+    QString name = target.fileName();
+    QFile manifest(QDir(target.absoluteFilePath()).filePath("pet.json"));
+    if (manifest.open(QIODevice::ReadOnly))
+        name = QJsonDocument::fromJson(manifest.read(manifestLimit))
+                   .object().value("displayName").toString(name);
+    require(QDir(target.absoluteFilePath()).removeRecursively(),
+            QT_TRANSLATE_NOOP("Pet", "Could not delete the pet."));
+    return name;
+}
+
 QString Pet::install() const
 {
     QDir root(library());
