@@ -4,6 +4,8 @@
 
 A Qt Quick app for importing, making, and showing animated desktop pets on Omarchy. The pet lives on a Hyprland layer above other windows and stays up after you close the studio. Click the pet to wave, or drag it around the screen to move it. Imported sheets with look directions react to the pointer while it hovers over the pet.
 
+![Omarchy Pet Studio dashboard with the pet library and animation preview](preview.png)
+
 ## Build and install
 
 On Omarchy, install `base-devel`, `qt6-base`, `qt6-declarative`, `qt6-wayland`, `qt6-imageformats`, `layer-shell-qt`, `libarchive`, and `xdg-desktop-portal` if needed.
@@ -73,6 +75,10 @@ Imported pets live in `${XDG_DATA_HOME:-~/.local/share}/omarchy-pet-studio/omarc
 Choose a detected agent, describe an original pet, and click **Generate**. Studio checks PATH, common user bin directories, and installed mise tools when the dialog opens. **Refresh** scans again. The selected agent needs a configured model and permission to create files in the temporary workspace. The CLI receives the brief and works in a temporary directory. It can use an image tool available in its session or render original pixel art through code. The studio checks dimensions, transparency, and populated frames before saving the pet. Artwork and motion quality depend on the agent and model. Codex uses workspace-write sandboxing. Other adapters use their native headless flags and configured tool permissions. Claude Code, Devin, Gemini CLI, Grok, and Qwen Code use edit approval modes. GitHub Copilot gets write approval for the temporary workspace only. Detection confirms that the executable exists. Authentication, model access, and rendering tools are checked by the agent when you run it.
 
 During generation, Studio shows elapsed time, the last observed activity, and when the manifest and sprite sheet appear. Open **View agent output** to inspect recent CLI output. **Hide progress** keeps the job running. Reopen it from **Generation progress** in the header or with **Ctrl+N**.
+
+| During generation | After validation |
+| --- | --- |
+| [![Generation status with elapsed time and the pet manifest found](docs/screenshots/generation-progress.png)](docs/screenshots/generation-progress.png) | [![Completed generation with both files detected and a Preview pet button](docs/screenshots/generation-complete.png)](docs/screenshots/generation-complete.png) |
 
 Built-in adapters cover Antigravity CLI, Amp, Claude Code, Codex, Crush, Cursor Agent, Devin, Gemini CLI, GitHub Copilot, Grok, Kilo Code, Kimi Code, OpenCode, Pi, and Qwen Code. Run `omarchy-pet-studio agents --json` to inspect your detected options.
 
