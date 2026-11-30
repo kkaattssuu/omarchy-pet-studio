@@ -182,6 +182,17 @@ public:
 
     void hoverMoveEvent(QHoverEvent *event) override
     {
+        const bool overBadge = showBadge && badgeHitRect().contains(event->position());
+        if (badgeHovered != overBadge) {
+            badgeHovered = overBadge;
+            setCursor(overBadge ? Qt::PointingHandCursor : Qt::ArrowCursor);
+            update();
+        }
+        if (overBadge) {
+            if (looking)
+                setAnimation({});
+            return;
+        }
         if (still || dragging || !pet.looks || oneShot || !state.isEmpty())
             return;
         const QPointF delta = event->position() - boundingRect().center();
@@ -199,6 +210,11 @@ public:
 
     void hoverLeaveEvent(QHoverEvent *) override
     {
+        if (badgeHovered) {
+            badgeHovered = false;
+            setCursor(Qt::ArrowCursor);
+            update();
+        }
         if (looking)
             setAnimation({});
     }
@@ -206,7 +222,7 @@ public:
     void mousePressEvent(QMouseEvent *event) override
     {
         if (event->button() == Qt::LeftButton) {
-            if (showBadge && badgeRect.contains(event->position())) {
+            if (showBadge && badgeHitRect().contains(event->position())) {
                 emit trayRequested();
                 return;
             }
@@ -264,23 +280,50 @@ public:
                            QRect(frame * Pet::cellWidth, row * Pet::cellHeight,
                                  Pet::cellWidth, Pet::cellHeight));
 
-        if (!showBadge)
+        if (!showBadge) {
+            badgeRect = {};
             return;
-        const qreal radius = qMax<qreal>(10, boundingRect().width() * 0.1);
-        const QPointF center(boundingRect().right() - radius - 2, boundingRect().top() + radius + 2);
-        badgeRect = QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2);
+        }
         painter->setRenderHint(QPainter::Antialiasing, true);
+        QColor fill(badgeTint.isEmpty() ? QStringLiteral("#ffd60a") : badgeTint);
+        if (badgeHovered)
+            fill = fill.lighter(112);
+
+        if (countBadge <= 0) {
+            const qreal radius = qBound<qreal>(4.5, boundingRect().width() * 0.045, 6.5);
+            const QPointF center(boundingRect().right() - radius - 5, boundingRect().top() + radius + 5);
+            badgeRect = QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(QColor(0, 0, 0, 95));
+            painter->drawEllipse(center + QPointF(0, 1), radius + 1.5, radius + 1.5);
+            painter->setPen(QPen(QColor("#111713"), 2));
+            painter->setBrush(fill);
+            painter->drawEllipse(center, radius, radius);
+            return;
+        }
+
+        const qreal radius = qBound<qreal>(8.0, boundingRect().width() * 0.088, 13.0);
+        const QString text = countBadge > 9 ? QStringLiteral("9+") : QString::number(countBadge);
+        const qreal pillWidth = countBadge > 9 ? radius * 2.35 : radius * 2.0;
+        const qreal pillHeight = radius * 2.0;
+        badgeRect = QRectF(boundingRect().right() - pillWidth - 4, boundingRect().top() + 4,
+                           pillWidth, pillHeight);
+
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(QColor(0, 0, 0, 110));
+        painter->drawRoundedRect(badgeRect.adjusted(-1, 0, 1, 2.5), radius + 1, radius + 1);
+
         painter->setPen(QPen(QColor("#111713"), 2));
-        painter->setBrush(QColor(badgeTint.isEmpty() ? QStringLiteral("#ffd60a") : badgeTint));
-        painter->drawEllipse(center, radius, radius);
-        const auto text = countBadge > 9 ? QStringLiteral("9+") : QString::number(countBadge);
-        painter->setPen(QColor("#111713"));
+        painter->setBrush(fill);
+        painter->drawRoundedRect(badgeRect, radius, radius);
+
+        const qreal luminance = 0.213 * fill.redF() + 0.715 * fill.greenF() + 0.072 * fill.blueF();
+        painter->setPen(luminance > 0.52 ? QColor("#111713") : QColor("#ffffff"));
         QFont font = painter->font();
-        font.setPixelSize(qRound(radius * (countBadge > 9 ? 0.8 : 1.05)));
+        font.setPixelSize(qRound(radius * (countBadge > 9 ? 0.92 : 1.12)));
         font.setBold(true);
         painter->setFont(font);
-        if (countBadge > 0)
-            painter->drawText(badgeRect, Qt::AlignCenter, text);
+        painter->drawText(badgeRect, Qt::AlignCenter, text);
     }
 
 signals:
@@ -294,6 +337,11 @@ signals:
     void dragFinished();
 
 private:
+    QRectF badgeHitRect() const
+    {
+        return badgeRect.isEmpty() ? QRectF() : badgeRect.adjusted(-5, -5, 5, 5);
+    }
+
     Pet pet;
     QString path;
     QString state;
@@ -311,6 +359,7 @@ private:
     int countBadge = 0;
     QString badgeTint = QStringLiteral("#ffd60a");
     bool showBadge = false;
+    bool badgeHovered = false;
     QRectF badgeRect;
 };
 
@@ -452,39 +501,63 @@ class TrayController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList sessions READ sessions NOTIFY sessionsChanged)
     Q_PROPERTY(int unreadCount READ unreadCount NOTIFY sessionsChanged)
+    Q_PROPERTY(bool hasReadSessions READ hasReadSessions NOTIFY sessionsChanged)
     Q_PROPERTY(bool muted READ muted NOTIFY mutedChanged)
     Q_PROPERTY(bool trayOpen READ trayOpen NOTIFY trayOpenChanged)
     Q_PROPERTY(bool bubbleVisible READ bubbleVisible NOTIFY bubbleVisibleChanged)
     Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
     Q_PROPERTY(QString bubbleTitle READ bubbleTitle NOTIFY bubbleChanged)
+    Q_PROPERTY(QString bubbleAgent READ bubbleAgent NOTIFY bubbleChanged)
+    Q_PROPERTY(QString bubbleStatus READ bubbleStatus NOTIFY bubbleChanged)
+    Q_PROPERTY(QString bubbleState READ bubbleState NOTIFY bubbleChanged)
+    Q_PROPERTY(QString bubbleProject READ bubbleProject NOTIFY bubbleChanged)
     Q_PROPERTY(QString bubbleDetail READ bubbleDetail NOTIFY bubbleChanged)
     Q_PROPERTY(QString bubbleColor READ bubbleColor NOTIFY bubbleChanged)
+    Q_PROPERTY(QString bubbleSessionId READ bubbleSessionId NOTIFY bubbleChanged)
     Q_PROPERTY(QString accent READ accent NOTIFY accentChanged)
 public:
     explicit TrayController(QObject *parent = nullptr) : QObject(parent)
     {
         bubbleTimer.setSingleShot(true);
-        bubbleTimer.setInterval(6000);
-        connect(&bubbleTimer, &QTimer::timeout, this, [this] {
-            if (!bubbleShown)
-                return;
-            bubbleShown = false;
-            emit bubbleVisibleChanged();
-            if (!open)
-                emit visibleChanged();
-        });
+        bubbleTimer.setInterval(6500);
+        connect(&bubbleTimer, &QTimer::timeout, this, &TrayController::dismissBubble);
     }
 
     QVariantList sessions() const { return activitySessions; }
     int unreadCount() const { return unread; }
+    bool hasReadSessions() const
+    {
+        for (const auto &value : activitySessions) {
+            const auto s = value.toMap();
+            const auto st = s.value("state").toString();
+            if (!s.value("unread").toBool() && (st == "ready" || st == "blocked"))
+                return true;
+        }
+        return false;
+    }
     bool muted() const { return isMuted; }
     bool trayOpen() const { return open; }
     bool bubbleVisible() const { return bubbleShown; }
     bool visible() const { return open || bubbleShown; }
     QString bubbleTitle() const { return title; }
+    QString bubbleAgent() const { return bAgent; }
+    QString bubbleStatus() const { return bStatus; }
+    QString bubbleState() const { return bState; }
+    QString bubbleProject() const { return bProject; }
     QString bubbleDetail() const { return detail; }
     QString bubbleColor() const { return bubbleTint; }
+    QString bubbleSessionId() const { return bSessionId; }
     QString accent() const { return themeAccent; }
+
+    int preferredTrayHeight(int maxHeight = 424) const
+    {
+        if (activitySessions.isEmpty())
+            return 178;
+        // Header (40) + top/bottom margins (24) + list spacing + rows (64 each) + footer (34)
+        const int count = qMin(activitySessions.size(), 5);
+        const int content = 104 + count * 66;
+        return qBound(178, content, qMax(178, maxHeight));
+    }
 
     void apply(const QJsonObject &activity)
     {
@@ -516,19 +589,21 @@ public:
         }
         const bool untouched = first.isEmpty() || previousUnread.contains(first.value("id").toString());
         previousUnread = unreadNow;
-        if (untouched || !QSettings().value("notifications/showBubble", true).toBool())
+        if (untouched || open || !QSettings().value("notifications/showBubble", true).toBool())
             return;
         const auto state = first.value("state").toString();
         auto label = first.value("label").toString();
         if (label.isEmpty())
             label = first.value("agent").toString();
-        title = QStringLiteral("%1 · %2").arg(label, first.value("status").toString());
-        auto project = first.value("project").toString();
-        auto description = first.value("detail").toString();
-        if (!project.isEmpty() && !description.isEmpty())
-            detail = QStringLiteral("%1 — %2").arg(project, description);
-        else
-            detail = project.isEmpty() ? description : project;
+        bSessionId = first.value("id").toString();
+        bAgent = label;
+        bStatus = first.value("status").toString();
+        bState = state;
+        bProject = first.value("project").toString();
+        title = QStringLiteral("%1 · %2").arg(label, bStatus);
+        detail = first.value("detail").toString();
+        if (detail.isEmpty())
+            detail = bProject;
         bubbleTint = colorFor(state);
         bubbleShown = true;
         bubbleTimer.start();
@@ -552,6 +627,7 @@ public:
 
     Q_INVOKABLE void openTray()
     {
+        bubbleTimer.stop();
         bubbleShown = false;
         open = true;
         emit bubbleVisibleChanged();
@@ -561,6 +637,8 @@ public:
 
     Q_INVOKABLE void closeTray()
     {
+        if (!open)
+            return;
         open = false;
         emit trayOpenChanged();
         emit visibleChanged();
@@ -574,11 +652,33 @@ public:
             openTray();
     }
 
+    Q_INVOKABLE void dismissBubble()
+    {
+        bubbleTimer.stop();
+        if (!bubbleShown)
+            return;
+        bubbleShown = false;
+        emit bubbleVisibleChanged();
+        if (!open)
+            emit visibleChanged();
+    }
+
     Q_INVOKABLE void openBubbleTray()
     {
+        bubbleTimer.stop();
         bubbleShown = false;
         emit bubbleVisibleChanged();
         openTray();
+    }
+
+    Q_INVOKABLE void focusBubble()
+    {
+        const auto id = bSessionId;
+        dismissBubble();
+        if (!id.isEmpty())
+            sendDaemon({{"focus", id}, {"markRead", id}});
+        else
+            openTray();
     }
 
     Q_INVOKABLE void focusSession(const QString &id)
@@ -640,6 +740,11 @@ private:
     bool hasApplied = false;
     QString themeAccent = QStringLiteral("#ffd60a");
     QString title;
+    QString bAgent;
+    QString bStatus;
+    QString bState;
+    QString bProject;
+    QString bSessionId;
     QString detail;
     QString bubbleTint = QStringLiteral("#f59e0b");
 };
@@ -1131,6 +1236,28 @@ public:
         refreshHooks();
     }
 
+    Q_INVOKABLE void connectAllAgents()
+    {
+        int connected = 0;
+        QString firstError;
+        for (const auto &status : Hooks::statuses()) {
+            if (!status.detected || !status.installable || status.installed)
+                continue;
+            QString error;
+            if (Hooks::install(status.id, &error))
+                ++connected;
+            else if (firstError.isEmpty())
+                firstError = error;
+        }
+        if (connected > 0) {
+            ensureDaemon();
+            setStatus(tr("Connected %1 detected agent(s).").arg(connected));
+        } else if (!firstError.isEmpty()) {
+            setStatus(firstError);
+        }
+        refreshHooks();
+    }
+
     Q_INVOKABLE void disconnectAgent(const QString &agentId)
     {
         QString error;
@@ -1158,6 +1285,8 @@ public:
         settings.sync();
         emit notificationSettingsChanged();
         sendDaemon({{"reloadSettings", true}});
+        if (key == "showBubble")
+            messageOverlay("{\"preferences\":true}");
         if (key == "keepTracking")
             messageOverlay(QJsonDocument(QJsonObject{{"tracking", value.toBool()}})
                                .toJson(QJsonDocument::Compact));
@@ -1287,7 +1416,14 @@ public:
     Q_INVOKABLE void trackOverlay()
     {
         connect(&overlayProbe, &QLocalSocket::connected, this, [this] {
-            setOverlayVisible(true);
+            overlayProbe.write("{\"queryVisible\":true}\n");
+            overlayProbe.flush();
+        });
+        connect(&overlayProbe, &QLocalSocket::readyRead, this, [this] {
+            if (!overlayProbe.canReadLine())
+                return;
+            const auto reply = QJsonDocument::fromJson(overlayProbe.readLine()).object();
+            setOverlayVisible(reply.value("visible").toBool(true));
             overlayProbe.disconnectFromServer();
         });
         connect(&overlayProbe, &QLocalSocket::errorOccurred, this, [this] {
@@ -1620,7 +1756,7 @@ private:
     void probeOverlay()
     {
         if (overlayProbe.state() == QLocalSocket::UnconnectedState)
-            overlayProbe.connectToServer(endpoint());
+            overlayProbe.connectToServer(overlayEndpoint());
     }
 
     void setOverlayVisible(bool value)
@@ -1941,21 +2077,38 @@ static int overlay(QGuiApplication &app, const QString &path)
             window.setPosition(screenArea().topLeft() + topLeft);
     };
     const auto updateTrayGeometry = [&] {
-        const int width = 344;
+        const int width = 348;
         const auto area = screenArea();
-        const int height = tray.trayOpen() ? qMin(424, qMax(220, area.height() - 24)) : 104;
+        const int height = tray.trayOpen() ? tray.preferredTrayHeight(area.height() - 24) : 96;
         trayView.resize(width, height);
         int x = topLeft.x() + window.width() + 14;
         if (x + width > area.width() - 8)
             x = topLeft.x() - width - 14;
         x = qBound(8, x, qMax(8, area.width() - width - 8));
-        int y = qBound(8, topLeft.y() + 4, qMax(8, area.height() - height - 8));
+        const bool lowerHalf = (topLeft.y() + window.height() / 2) > (area.height() / 2);
+        const int desiredY = lowerHalf ? (topLeft.y() + window.height() - height) : (topLeft.y() + 4);
+        const int y = qBound(8, desiredY, qMax(8, area.height() - height - 8));
         if (trayLayer) {
+            trayLayer->setKeyboardInteractivity(tray.trayOpen()
+                                                    ? LayerWindow::KeyboardInteractivityOnDemand
+                                                    : LayerWindow::KeyboardInteractivityNone);
             trayLayer->setDesiredSize(QSize(width, height));
             trayLayer->setMargins({x, y, 0, 0});
         } else {
             trayView.setPosition(area.topLeft() + QPoint(x, y));
         }
+    };
+    QJsonObject lastActivity;
+    QString previousAggregate = "idle";
+    const auto updateBadge = [&](const QJsonObject &activity) {
+        const auto aggregate = activity.value("aggregate").toString("idle");
+        const int unread = activity.value("unreadCount").toInt();
+        const bool badgeAllowed = QSettings().value("notifications/showBubble", true).toBool();
+        sprite.setBadgeCount(unread);
+        sprite.setBadgeColor(tray.colorFor(aggregate));
+        sprite.setBadgeVisible(badgeAllowed && (unread > 0 || aggregate == "running" || aggregate == "review"));
+        if (!badgeAllowed && tray.bubbleVisible())
+            tray.dismissBubble();
     };
     const auto applyPreferences = [&] {
         QSettings settings;
@@ -1977,6 +2130,8 @@ static int overlay(QGuiApplication &app, const QString &path)
             const bool bottom = preferences.corner >= 2;
             movePet({right ? limit.x() - 24 : 24, bottom ? limit.y() - 24 : 24});
         }
+        if (!lastActivity.isEmpty())
+            updateBadge(lastActivity);
         updateTrayGeometry();
     };
     if (layer)
@@ -2004,8 +2159,8 @@ static int overlay(QGuiApplication &app, const QString &path)
         settings.sync();
     });
 
-    QString previousAggregate = "idle";
     const auto applyActivity = [&](const QJsonObject &activity) {
+        lastActivity = activity;
         tray.apply(activity);
         const auto aggregate = activity.value("aggregate").toString("idle");
         QString resting;
@@ -2017,10 +2172,7 @@ static int overlay(QGuiApplication &app, const QString &path)
         else if (aggregate == "blocked" && previousAggregate != "blocked")
             sprite.react(QStringLiteral("failed"));
         previousAggregate = aggregate;
-        const int unread = activity.value("unreadCount").toInt();
-        sprite.setBadgeCount(unread);
-        sprite.setBadgeColor(tray.colorFor(aggregate));
-        sprite.setBadgeVisible(unread > 0 || aggregate == "running" || aggregate == "review");
+        updateBadge(activity);
     };
 
     QObject::connect(&sprite, &Sprite::hideRequested, &window, [&] {
@@ -2415,25 +2567,29 @@ int main(int argc, char **argv)
             engine.load(QUrl("qrc:/Main.qml"));
             return engine.rootObjects().isEmpty() ? 1 : app.exec();
         }
-        if (command == "screenshot-studio" && args.size() == 3) {
+        if (command == "screenshot-studio" && (args.size() == 3 || args.size() == 4)) {
+            const auto page = args.value(3);
+            if (!QStringList{"", "pet", "notifications", "connections", "models"}.contains(page))
+                return 1;
             QQuickStyle::setStyle("Material");
             qmlRegisterType<Sprite>("PetStudio", 1, 0, "PetSprite");
             Studio studio;
             QQmlApplicationEngine engine;
             engine.rootContext()->setContextProperty("studio", &studio);
-            engine.setInitialProperties({{"showPreferencesOnOpen", true}});
+            engine.setInitialProperties({{"showPreferencesOnOpen", true}, {"initialPreferencesPage", page}});
             engine.load(QUrl("qrc:/Main.qml"));
             if (engine.rootObjects().isEmpty())
                 return 1;
             auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
             if (!window)
                 return 1;
-            window->resize(1100, 830);
+            window->resize(1100, 700);
             QTimer::singleShot(1400, &engine, [&, window] {
                 const auto image = window->grabWindow();
-                if (!image.isNull() && image.save(args[2]))
+                const bool saved = !image.isNull() && image.save(args[2]);
+                if (saved)
                     puts(args[2].toUtf8().constData());
-                QCoreApplication::quit();
+                QCoreApplication::exit(saved ? 0 : 1);
             });
             return app.exec();
         }
@@ -2459,7 +2615,6 @@ int main(int argc, char **argv)
             petSprite.setSize(QSizeF(232, 252));
             petSprite.setBundle(bundle);
             petSprite.setRestingAnimation(QStringLiteral("waiting"), true);
-            petSprite.setBadgeCount(3);
             petSprite.setBadgeColor(QStringLiteral("#f59e0b"));
             petSprite.setBadgeVisible(true);
             petWindow.show();
@@ -2483,6 +2638,7 @@ int main(int argc, char **argv)
                                      {"unreadCount", 2}, {"muted", false}};
             bubbleTray.apply(first);
             bubbleTray.apply(second);
+            petSprite.setBadgeCount(bubbleTray.unreadCount());
             QQuickView bubbleView;
             bubbleView.setColor(Qt::transparent);
             bubbleView.setResizeMode(QQuickView::SizeRootObjectToView);
@@ -2490,7 +2646,7 @@ int main(int argc, char **argv)
             bubbleView.setSource(QUrl("qrc:/Tray.qml"));
             if (!bubbleView.rootObject())
                 return 1;
-            bubbleView.resize(344, 104);
+            bubbleView.resize(348, 96);
             bubbleView.show();
 
             QTimer::singleShot(900, &petWindow, [&] {
@@ -2505,8 +2661,8 @@ int main(int argc, char **argv)
                 painter.setPen(QPen(QColor(255, 255, 255, 18), 1));
                 painter.setBrush(Qt::NoBrush);
                 painter.drawRoundedRect(QRectF(28, 28, canvas.width() - 56, canvas.height() - 56), 24, 24);
-                painter.drawImage(QPointF(78, 150), petImage);
-                painter.drawImage(QPointF(360, 150), bubbleImage);
+                painter.drawImage(QPointF(92, 156), petImage);
+                painter.drawImage(QPointF(366, 178), bubbleImage);
                 painter.setPen(QColor("#edf1ec"));
                 QFont title = painter.font();
                 title.setPixelSize(20);
@@ -2518,7 +2674,7 @@ int main(int argc, char **argv)
                 body.setBold(false);
                 painter.setFont(body);
                 painter.setPen(QColor("#adb9b0"));
-                painter.drawText(QPointF(78, 116), QStringLiteral("Badge count, amber needs-input state, and a transient bubble."));
+                painter.drawText(QPointF(78, 116), QStringLiteral("Two sessions need attention. Claude Code has just finished."));
                 painter.end();
                 if (canvas.save(args[2]))
                     puts(args[2].toUtf8().constData());
@@ -2555,7 +2711,7 @@ int main(int argc, char **argv)
             view.setSource(QUrl("qrc:/Tray.qml"));
             if (!view.rootObject())
                 return 1;
-            view.resize(344, 360);
+            view.resize(348, tray.preferredTrayHeight());
             view.show();
             QTimer::singleShot(900, &view, [&] {
                 const auto image = view.grabWindow();

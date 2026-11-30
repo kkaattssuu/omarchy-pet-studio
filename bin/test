@@ -3,6 +3,10 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 app="$root/build/omarchy-pet-studio"
 stage="$(mktemp -d)"
+if (( ${#stage} > 60 )); then
+    rmdir "$stage"
+    stage="$(mktemp -d /tmp/pet-studio-test.XXXXXX)"
+fi
 trap 'rm -rf -- "$stage"' EXIT
 export XDG_DATA_HOME="$stage/data"
 export XDG_CONFIG_HOME="$stage/config"

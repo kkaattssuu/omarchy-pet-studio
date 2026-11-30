@@ -18,9 +18,11 @@ Ui.Panel {
     readonly property var sessions: (activity.sessions || []).slice(0, 5)
     readonly property int unreadCount: Number(activity.unreadCount || 0)
     readonly property bool muted: activity.muted === true
+    readonly property string topState: sessions.length > 0 ? String(sessions[0].state || "idle") : "idle"
 
     function open() {
         errorText = ""
+        root.hostWidget?.refresh()
         controller.show()
     }
 
@@ -44,6 +46,11 @@ Ui.Panel {
         return root.barForeground
     }
 
+    function tint(hex, alpha) {
+        const c = Qt.color(hex || "#7e8d83")
+        return Qt.rgba(c.r, c.g, c.b, alpha)
+    }
+
     Commons.Translations {
         id: strings
         directory: Qt.resolvedUrl("i18n")
@@ -55,6 +62,7 @@ Ui.Panel {
         onExited: function(exitCode, exitStatus) {
             if (exitCode !== 0 || exitStatus !== 0)
                 root.errorText = errors.text.trim().slice(0, 260) || strings.t("error")
+            root.hostWidget?.refresh()
         }
     }
 
@@ -65,7 +73,7 @@ Ui.Panel {
         bar: root.bar
         open: root.opened
         focusTarget: keyCatcher
-        contentWidth: panel.fittedContentWidth(Commons.Style.space(270))
+        contentWidth: panel.fittedContentWidth(Commons.Style.space(300))
         contentHeight: panel.fittedContentHeight(rows.implicitHeight)
 
         Ui.PanelKeyCatcher {
@@ -79,41 +87,78 @@ Ui.Panel {
                 width: parent.width
                 spacing: Commons.Style.space(6)
 
-                Row {
+                Item {
                     width: parent.width
-                    spacing: 6
+                    height: headerRow.implicitHeight
 
-                    Text {
-                        textFormat: Text.PlainText
-                        text: strings.t("activity")
-                        color: root.barForeground
-                        font.family: Commons.Style.font.family
-                        font.pixelSize: Commons.Style.font.subtitle
-                        font.bold: true
-                    }
+                    Row {
+                        id: headerRow
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
 
-                    Rectangle {
-                        visible: root.unreadCount > 0
-                        width: badgeText.implicitWidth + 12
-                        height: 18
-                        radius: 9
-                        color: Qt.rgba(0.96, 0.62, 0.04, 0.18)
                         Text {
-                            id: badgeText
-                            anchors.centerIn: parent
-                            text: root.unreadCount
-                            color: "#f59e0b"
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: strings.t("activity")
+                            color: root.barForeground
                             font.family: Commons.Style.font.family
-                            font.pixelSize: Commons.Style.font.caption
+                            font.pixelSize: Commons.Style.font.subtitle
                             font.bold: true
+                        }
+
+                        Rectangle {
+                            visible: root.unreadCount > 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(18, badgeText.implicitWidth + 10)
+                            height: 18
+                            radius: 9
+                            color: root.tint(root.stateColor(root.topState), 0.18)
+
+                            Text {
+                                id: badgeText
+                                anchors.centerIn: parent
+                                text: root.unreadCount
+                                color: root.stateColor(root.topState)
+                                font.family: Commons.Style.font.family
+                                font.pixelSize: Commons.Style.font.caption
+                                font.bold: true
+                            }
                         }
                     }
 
+                    Rectangle {
+                        visible: root.sessions.length > 0
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: clearBtnText.implicitWidth + 10
+                        height: 20
+                        radius: 5
+                        color: clearBtnArea.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+
+                        Text {
+                            id: clearBtnText
+                            anchors.centerIn: parent
+                            textFormat: Text.PlainText
+                            text: strings.t("clearRead")
+                            color: root.barForeground
+                            opacity: clearBtnArea.containsMouse ? 0.95 : 0.6
+                            font.family: Commons.Style.font.family
+                            font.pixelSize: Commons.Style.font.caption
+                        }
+                        MouseArea {
+                            id: clearBtnArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.run(["clear-read"])
+                        }
+                    }
                 }
 
                 Column {
                     width: parent.width
-                    spacing: 2
+                    spacing: 3
                     visible: root.sessions.length > 0
 
                     Repeater {
@@ -122,56 +167,124 @@ Ui.Panel {
                         delegate: Rectangle {
                             id: row
                             required property var modelData
+                            readonly property string colorHex: root.stateColor(modelData.state)
+                            readonly property bool isUnread: modelData.unread === true
+                            readonly property bool hovered: rowArea.containsMouse || dismissArea.containsMouse
                             width: parent.width
-                            height: 40
-                            radius: 7
-                            color: rowArea.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
+                            height: 46
+                            radius: 8
+                            color: hovered ? Qt.rgba(1, 1, 1, 0.08)
+                                 : isUnread ? Qt.rgba(1, 1, 1, 0.035) : "transparent"
 
                             Rectangle {
-                                id: dot
-                                width: 8
-                                height: 8
-                                radius: 4
+                                visible: row.isUnread
+                                width: 3
+                                radius: 2
                                 anchors.left: parent.left
-                                anchors.leftMargin: 6
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: root.stateColor(row.modelData.state)
+                                anchors.leftMargin: 3
+                                anchors.top: parent.top
+                                anchors.topMargin: 8
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 8
+                                color: row.colorHex
                             }
 
-                            Column {
-                                anchors.left: dot.right
-                                anchors.leftMargin: 8
+                            MouseArea {
+                                id: rowArea
+                                anchors.fill: parent
+                                anchors.rightMargin: 28
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.run(["focus", row.modelData.id])
+                                    root.close()
+                                }
+                            }
+
+                            Item {
+                                anchors.left: parent.left
+                                anchors.leftMargin: row.isUnread ? 11 : 8
                                 anchors.right: dismiss.left
                                 anchors.rightMargin: 4
                                 anchors.verticalCenter: parent.verticalCenter
-                                spacing: 1
+                                height: 34
 
-                                Text {
-                                    width: parent.width
-                                    textFormat: Text.PlainText
-                                    text: row.modelData.label
-                                    color: root.barForeground
-                                    font.family: Commons.Style.font.family
-                                    font.pixelSize: Commons.Style.font.body
-                                    font.bold: true
-                                    elide: Text.ElideRight
+                                Item {
+                                    id: panelTopLine
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    height: 17
+
+                                    Text {
+                                        id: panelAge
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
+                                        text: row.modelData.age || ""
+                                        color: root.barForeground
+                                        opacity: 0.45
+                                        font.family: Commons.Style.font.family
+                                        font.pixelSize: Commons.Style.font.caption
+                                    }
+
+                                    Row {
+                                        anchors.left: parent.left
+                                        anchors.right: panelAge.left
+                                        anchors.rightMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 6
+
+                                        Rectangle {
+                                            width: 7
+                                            height: 7
+                                            radius: 4
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            color: row.colorHex
+                                        }
+
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 13
+                                            textFormat: Text.PlainText
+                                            text: row.modelData.label
+                                            color: root.barForeground
+                                            font.family: Commons.Style.font.family
+                                            font.pixelSize: Commons.Style.font.body
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                        }
+                                    }
                                 }
 
-                                Text {
-                                    width: parent.width
-                                    textFormat: Text.PlainText
-                                    text: {
-                                        const s = row.modelData
-                                        let value = s.status
-                                        if (s.project)
-                                            value += " · " + s.project
-                                        return value
+                                Row {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 13
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    spacing: 5
+
+                                    Text {
+                                        id: panelStatus
+                                        textFormat: Text.PlainText
+                                        text: row.modelData.status
+                                        color: row.colorHex
+                                        font.family: Commons.Style.font.family
+                                        font.pixelSize: Commons.Style.font.caption
+                                        font.bold: true
                                     }
-                                    color: root.barForeground
-                                    opacity: 0.65
-                                    font.family: Commons.Style.font.family
-                                    font.pixelSize: Commons.Style.font.caption
-                                    elide: Text.ElideRight
+
+                                    Text {
+                                        visible: (row.modelData.project || row.modelData.detail || "").length > 0
+                                        width: Math.max(0, parent.width - panelStatus.implicitWidth - 5)
+                                        textFormat: Text.PlainText
+                                        text: "· " + (row.modelData.project || row.modelData.detail || "")
+                                        color: root.barForeground
+                                        opacity: 0.65
+                                        font.family: Commons.Style.font.family
+                                        font.pixelSize: Commons.Style.font.caption
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
 
@@ -183,12 +296,13 @@ Ui.Panel {
                                 anchors.right: parent.right
                                 anchors.rightMargin: 4
                                 anchors.verticalCenter: parent.verticalCenter
-                                color: dismissArea.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : "transparent"
+                                color: dismissArea.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+
                                 Text {
                                     anchors.centerIn: parent
                                     text: "✕"
                                     color: root.barForeground
-                                    opacity: 0.6
+                                    opacity: dismissArea.containsMouse ? 0.95 : (row.hovered ? 0.65 : 0.35)
                                     font.pixelSize: 10
                                 }
                                 MouseArea {
@@ -198,15 +312,6 @@ Ui.Panel {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: root.run(["dismiss", row.modelData.id])
                                 }
-                            }
-
-                            MouseArea {
-                                id: rowArea
-                                anchors.fill: parent
-                                anchors.rightMargin: 28
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.run(["focus", row.modelData.id])
                             }
                         }
                     }
@@ -224,24 +329,20 @@ Ui.Panel {
                     wrapMode: Text.Wrap
                 }
 
-                Row {
+                Ui.Button {
+                    visible: root.sessions.length > 0 || root.muted
                     width: parent.width
-                    spacing: 6
-                    visible: root.sessions.length > 0
+                    focusable: true
+                    leftAlign: true
+                    text: root.muted ? strings.t("unmute") : strings.t("mute")
+                    onClicked: root.run(["mute", "toggle"])
+                }
 
-                    Ui.Button {
-                        width: (parent.width - parent.spacing) / 2
-                        focusable: true
-                        text: root.muted ? strings.t("unmute") : strings.t("mute")
-                        onClicked: root.run(["mute", "toggle"])
-                    }
-
-                    Ui.Button {
-                        width: (parent.width - parent.spacing) / 2
-                        focusable: true
-                        text: strings.t("clearRead")
-                        onClicked: root.run(["clear-read"])
-                    }
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: root.barForeground
+                    opacity: 0.12
                 }
 
                 Ui.Button {

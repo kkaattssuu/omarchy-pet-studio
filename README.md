@@ -64,7 +64,7 @@ Open preferences from the **Preferences** header button, with **Ctrl+,**, or by 
 - **Generation models** lets you pick or enter a preferred model side-by-side per detected agent (such as `openai/gpt-6.2-sol` for OpenCode or `gpt-6.2-sol` for Codex), with **Reset** to clear back to the agent’s default. Changes stay in sync with the **Generate a pet** dialog.
 - To use a global keybinding, bind `omarchy-pet-studio toggle` in Hyprland. The plugin does not assign a key combination.
 
-[![Desktop pet preferences dialog with pet size, screen position, and generation model selectors](docs/screenshots/preferences.png)](docs/screenshots/preferences.png)
+[![Desktop pet preferences overview with four settings categories](docs/screenshots/preferences.png)](docs/screenshots/preferences.png)
 
 The [ChatGPT Pets guide](https://learn.chatgpt.com/docs/pets) documents desktop pet selection, show and hide, size and reset, draggable placement, a customizable global shortcut, and OS-level reduced motion. ChatGPT also provides Mini, Quick Chat and a thread activity tray. Pet Studio supports dragging within the current display, corner presets, and a local motion switch, with the bar panel as its desktop control.
 
@@ -118,14 +118,14 @@ You can report your own workflow stages with `omarchy-pet-studio activity SESSIO
 
 Pet Studio now tracks agent turns the way ChatGPT's desktop pet does. A small background service (`omarchy-pet-studio daemon`) keeps a prioritized activity list, so the pet, the Omarchy bar, native notifications, and the studio all agree on what is running, finished, blocked, or waiting for you.
 
-- **Omarchy-first setup** reads `~/.config/omarchy/defaults/agent` (with `local` mapped to Pi) and shows it at the top of **Preferences → Agent notifications**. **Connect** installs the hook for that agent in one click, with a timestamped backup of any files it changes.
+- **Omarchy-first setup** reads `~/.config/omarchy/defaults/agent` (with `local` mapped to Pi) and shows it in **Preferences → Agent connections**. **Connect** installs the hook for that agent in one click, with a timestamped backup of any files it changes.
 - **OpenCode, Codex, and Claude Code** hooks report turn start, approval/input requests, completion, errors, and interruptions. **Antigravity** and **Cursor Agent** are detected automatically through their desktop notifications. OpenCode uses the bundled local plugin; the Claude and Codex installers merge into their normal hook configuration and preserve existing hooks.
 - **The pet shows the state**: a color-coded badge counts unread items (amber needs input, red blocked, green ready, accent running), a transient speech bubble names the agent and project, and clicking the badge opens the **Activity tray**. Rows jump to the agent's Hyprland window; `✕` dismisses one, **Clear read** removes finished items, and **Mute notifications** silences everything.
 - **Native Omarchy notifications** use `org.freedesktop.Notifications` with the `omarchy-sticky` hint for needs-input/ready/blocked cards, `replaces_id` updates per session, click-to-focus, focus suppression in **When unfocused** mode, and an optional `pw-play` sound. Dismissing or focusing a session closes its card.
 - **Desktop agent apps are read-only**: the service watches the existing `systemd-inhibit` entry for T3 Code's "Agents are working" lock and Omarchy's `~/.local/state/omarchy/notifications/{live,history}.json`. It does not modify T3 Code, Hermes, Orca, Cursor, or any other app.
 - **Preferences** also controls **When unfocused / Always / Off**, which states notify you, the pet badge and bubble, sound, the desktop-app watcher, and whether tracking continues while the pet is hidden. The bar widget shows a live status dot and an **Agent activity** list in its panel.
 
-![Agent notifications in Preferences with the Omarchy default agent connected](docs/screenshots/agent-notifications.png)
+![Notification settings in Desktop pet preferences](docs/screenshots/agent-notifications.png)
 
 | Desktop pet badge and bubble | Activity tray |
 | --- | --- |

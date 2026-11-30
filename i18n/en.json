@@ -8,5 +8,6 @@
   "noActivity": "No agent activity right now.",
   "mute": "Mute notifications",
   "unmute": "Unmute notifications",
-  "clearRead": "Clear read"
+  "clearRead": "Clear read",
+  "unread": "unread"
 }

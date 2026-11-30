@@ -21,12 +21,17 @@ Ui.BarWidget {
     readonly property color statusColor: aggregate === "waiting" ? "#f59e0b"
                                        : aggregate === "blocked" ? "#ef4444"
                                        : aggregate === "ready" ? "#22c55e"
-                                       : (root.bar ? root.bar.barForeground : "#edf1ec")
+                                       : (root.bar ? root.bar.urgent : "#ffd60a")
+    readonly property color badgeTextColor: aggregate === "blocked" ? "#ffffff" : "#111713"
 
     function open() { details?.open() }
     function close() { details?.close() }
     function toggle() { details?.toggle() }
     function closeForPopoutSwitch() { details?.closeForPopoutSwitch() }
+    function refresh() {
+        if (!poll.running)
+            poll.running = true
+    }
 
     implicitWidth: button.implicitWidth
     implicitHeight: button.implicitHeight
@@ -47,7 +52,7 @@ Ui.BarWidget {
         running: true
         repeat: true
         triggeredOnStart: true
-        onTriggered: if (!poll.running) poll.running = true
+        onTriggered: root.refresh()
     }
 
     Process {
@@ -84,7 +89,7 @@ Ui.BarWidget {
         bar: root.bar
         text: "󰏩"
         tooltipText: root.unreadCount > 0
-                     ? strings.t("name") + " · " + root.unreadCount + " unread"
+                     ? strings.t("name") + " · " + root.unreadCount + " " + strings.t("unread")
                      : strings.t("name")
         onPressed: function(buttonCode) {
             if (buttonCode === Qt.LeftButton)
@@ -94,23 +99,24 @@ Ui.BarWidget {
 
     Rectangle {
         visible: root.active
-        width: root.unreadCount > 0 ? 14 : 7
-        height: 14
-        radius: 7
+        width: root.unreadCount > 0 ? Math.max(14, badgeCountText.implicitWidth + 6) : 8
+        height: root.unreadCount > 0 ? 14 : 8
+        radius: height / 2
         anchors.right: parent.right
-        anchors.rightMargin: -3
+        anchors.rightMargin: root.unreadCount > 0 ? -3 : -1
         anchors.top: parent.top
-        anchors.topMargin: -2
+        anchors.topMargin: root.unreadCount > 0 ? -2 : 1
         color: root.statusColor
-        border.width: 2
-        border.color: root.bar ? root.bar.background : "transparent"
+        border.width: 1.5
+        border.color: root.bar ? root.bar.background : "#111713"
 
         Text {
+            id: badgeCountText
             anchors.centerIn: parent
             visible: root.unreadCount > 0
-            text: root.unreadCount > 9 ? "9+" : root.unreadCount
-            color: "#111713"
-            font.pixelSize: root.unreadCount > 9 ? 6 : 8
+            text: root.unreadCount > 9 ? "9+" : String(root.unreadCount)
+            color: root.badgeTextColor
+            font.pixelSize: root.unreadCount > 9 ? 7 : 8
             font.bold: true
         }
     }

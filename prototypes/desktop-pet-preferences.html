@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop pet preferences prototypes</title>
+<style>
+#pet-preferences {
+  color-scheme: light dark;
+  --window: light-dark(#f7f9f7, #202823);
+  --surface: light-dark(#fff, #171f1a);
+  --line: light-dark(#d4ddd6, #3b4940);
+  --ink: light-dark(#202b23, #ecf3ed);
+  --muted: light-dark(#52665a, #a9b8ad);
+  --accent: light-dark(#235ab1, #a7c4ff);
+  --highlight: light-dark(#e0eaff, #293c56);
+  --success: light-dark(#216b42, #90dda8);
+  font: 14px/1.4 system-ui, sans-serif;
+}
+#pet-preferences * { box-sizing: border-box; }
+#pet-preferences [hidden] { display: none !important; }
+#pet-preferences button, #pet-preferences input, #pet-preferences select { font: inherit; }
+#pet-preferences button, #pet-preferences select, #pet-preferences input[type="text"] {
+  padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--surface); color: var(--ink);
+}
+#pet-preferences button { cursor: pointer; }
+#pet-preferences button:hover { border-color: var(--accent); }
+#pet-preferences button[aria-pressed="true"] {
+  background: var(--highlight); border-color: var(--accent); color: var(--accent);
+}
+#pet-preferences :is(button, input, select, summary):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+#pet-preferences .variants { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+#pet-preferences .window {
+  background: var(--window); color: var(--ink); border: 1px solid var(--line); border-radius: 14px;
+}
+#pet-preferences header { padding: 16px 19px; border-bottom: 1px solid var(--line); }
+#pet-preferences h2, #pet-preferences h3, #pet-preferences p { margin: 0; }
+#pet-preferences h2 { font-size: 19px; }
+#pet-preferences h3 { font-size: 16px; margin-bottom: 12px; }
+#pet-preferences small, #pet-preferences output { color: var(--muted); }
+#pet-preferences .stage { padding: 16px; min-height: 310px; }
+#pet-preferences .rail-layout { display: grid; grid-template-columns: 145px minmax(0, 1fr); gap: 17px; }
+#pet-preferences .rail { display: flex; flex-direction: column; gap: 6px; }
+#pet-preferences .rail button, #pet-preferences .list button { text-align: left; }
+#pet-preferences .list, #pet-preferences .groups { display: grid; gap: 8px; }
+#pet-preferences .list button { padding: 12px; }
+#pet-preferences .list strong, #pet-preferences .list small { display: block; }
+#pet-preferences .list small, #pet-preferences summary small { margin-top: 3px; }
+#pet-preferences [data-summary] { overflow-wrap: anywhere; }
+#pet-preferences .back { margin-bottom: 12px; }
+#pet-preferences details { background: var(--surface); border: 1px solid var(--line); border-radius: 9px; }
+#pet-preferences summary { padding: 11px 12px; cursor: pointer; font-weight: 650; }
+#pet-preferences summary small { display: block; padding-left: 16px; font-weight: 400; }
+#pet-preferences details > .fields { padding: 2px 12px 12px; }
+#pet-preferences .fields { display: grid; gap: 11px; }
+#pet-preferences .row, #pet-preferences .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#pet-preferences .row > label:not(.check) { flex: 1 1 165px; }
+#pet-preferences .field { display: grid; gap: 4px; min-width: 0; }
+#pet-preferences .field :is(select, input) { width: 100%; min-width: 0; }
+#pet-preferences .check { display: inline-flex; align-items: center; gap: 6px; }
+#pet-preferences input { accent-color: var(--accent); }
+#pet-preferences fieldset { min-width: 0; margin: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+#pet-preferences .agent { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; align-items: center; }
+#pet-preferences .agent small { display: block; }
+#pet-preferences .connected { color: var(--success); }
+#pet-preferences .position-map { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+#pet-preferences .position-map button { white-space: normal; }
+@media (max-width: 540px) {
+  #pet-preferences .rail-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #pet-preferences .rail { flex-direction: row; flex-wrap: wrap; }
+  #pet-preferences .stage { padding: 12px; }
+}
+</style>
+</head>
+<body style="margin:0">
+<div id="pet-preferences">
+  <nav class="variants" aria-label="Prototype layout">
+    <button type="button" data-layout="sidebar" aria-pressed="true">Sidebar</button>
+    <button type="button" data-layout="accordion" aria-pressed="false">Accordion</button>
+    <button type="button" data-layout="overview" aria-pressed="false">Overview</button>
+  </nav>
+  <section class="window" aria-labelledby="preferences-title">
+    <header><h2 id="preferences-title">Desktop pet preferences</h2></header>
+    <div class="stage"></div>
+  </section>
+
+  <div class="fields" data-fields="pet" hidden>
+    <label class="field"><span>Pet size · <output data-size-output>72 px</output></span>
+      <input data-size type="range" min="72" max="240" value="72">
+    </label>
+    <div><button type="button" data-reset-size>Reset size</button></div>
+    <div class="row">
+      <label class="field">Screen position
+        <select data-position><option>Bottom right</option><option>Bottom left</option><option>Top right</option><option>Top left</option></select>
+      </label>
+      <button type="button" data-move aria-expanded="false">Move</button>
+    </div>
+    <div class="position-map" hidden aria-label="Choose a screen corner">
+      <button type="button" data-corner="Top left">Top left</button>
+      <button type="button" data-corner="Top right">Top right</button>
+      <button type="button" data-corner="Bottom left">Bottom left</button>
+      <button type="button" data-corner="Bottom right">Bottom right</button>
+    </div>
+    <label class="check"><input type="checkbox" data-motion> Reduce pet motion</label>
+  </div>
+  <div class="fields" data-fields="alerts" hidden>
+    <label class="field">Desktop notifications
+      <select data-delivery><option>Only when window is unfocused</option><option>Always</option><option>Off</option></select>
+    </label>
+    <fieldset><legend>Notify on</legend><div class="row">
+      <label class="check"><input type="checkbox" checked> Needs input</label>
+      <label class="check"><input type="checkbox" checked> Finished</label>
+      <label class="check"><input type="checkbox" checked> Errors</label>
+    </div></fieldset>
+    <label class="check"><input type="checkbox" checked> Show pet badge and bubble</label>
+    <label class="check"><input type="checkbox"> Play sound</label>
+    <label class="check"><input type="checkbox" checked> Keep tracking when hidden</label>
+  </div>
+  <div class="fields" data-fields="agents" hidden>
+    <div class="actions">
+      <button type="button" data-connect-all>Connect all</button>
+      <button type="button" data-refresh>Refresh</button>
+      <small data-agent-feedback role="status"></small>
+    </div>
+    <div class="agent" data-agent><div><strong>OpenCode</strong><small>Omarchy default</small><small data-status class="connected">Connected</small></div><button type="button" data-connect>Disconnect</button></div>
+    <div class="agent" data-agent><div><strong>Codex</strong><small data-status>Available</small></div><button type="button" data-connect>Connect</button></div>
+    <div class="agent" data-agent><div><strong>Claude Code</strong><small data-status>Available</small></div><button type="button" data-connect>Connect</button></div>
+    <label class="check"><input type="checkbox" data-watch checked> Watch desktop apps (T3 Code, Hermes…)</label>
+    <small>Cursor Agent and Antigravity report through desktop notifications.</small>
+  </div>
+  <div class="fields" data-fields="models" hidden>
+    <label class="field">Agent
+      <select data-model-agent><option>OpenCode</option><option>Codex</option><option>Claude Code</option></select>
+    </label>
+    <label class="field">Model override
+      <input type="text" data-model placeholder="Use the agent’s default model">
+    </label>
+    <div><button type="button" data-reset-model>Reset model</button></div>
+  </div>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('pet-preferences');
+  const stage = root.querySelector('.stage');
+  const groups = [
+    { id: 'pet', label: 'Pet appearance', summary: () => size.value + ' px · ' + position.value },
+    { id: 'alerts', label: 'Notifications', summary: () => delivery.value },
+    { id: 'agents', label: 'Agent connections', summary: () => root.querySelectorAll('[data-status].connected').length + ' CLI agents connected' },
+    { id: 'models', label: 'Generation models', summary: () => models[modelAgent.value] || modelAgent.value + ' default model' }
+  ];
+  const fields = Object.fromEntries(Array.from(root.querySelectorAll('[data-fields]'), node => [node.dataset.fields, node]));
+  const size = root.querySelector('[data-size]');
+  const position = root.querySelector('[data-position]');
+  const delivery = root.querySelector('[data-delivery]');
+  const modelAgent = root.querySelector('[data-model-agent]');
+  const model = root.querySelector('[data-model]');
+  const models = { OpenCode: 'opencode-go/deepseek-v4.1-flash', Codex: '', 'Claude Code': '' };
+  const layoutButtons = root.querySelectorAll('[data-layout]');
+  let layout = 'sidebar';
+  let category = 'pet';
+  let expanded = 'alerts';
+
+  function showFields(container, id) {
+    container.append(fields[id]);
+    fields[id].hidden = false;
+  }
+
+  function render(focusSelector) {
+    for (const node of Object.values(fields)) {
+      node.hidden = true;
+      root.append(node);
+    }
+    for (const button of layoutButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.layout === layout));
+    }
+
+    if (layout === 'sidebar') {
+      const group = groups.find(item => item.id === category);
+      stage.innerHTML = '<div class="rail-layout"><nav class="rail" aria-label="Preference categories"></nav><section><h3></h3></section></div>';
+      stage.querySelector('h3').textContent = group.label;
+      for (const item of groups) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.category = item.id;
+        button.textContent = item.label;
+        button.setAttribute('aria-pressed', String(item.id === category));
+        stage.querySelector('.rail').append(button);
+      }
+      showFields(stage.querySelector('section'), group.id);
+    }
+
+    if (layout === 'accordion') {
+      stage.innerHTML = '<div class="groups"></div>';
+      for (const group of groups) {
+        const detail = document.createElement('details');
+        detail.name = 'preference-groups';
+        detail.open = group.id === expanded;
+        detail.innerHTML = '<summary><span></span><small></small></summary>';
+        detail.querySelector('span').textContent = group.label;
+        detail.querySelector('small').dataset.summary = group.id;
+        detail.addEventListener('toggle', () => {
+          if (detail.open) expanded = group.id;
+          else if (expanded === group.id) expanded = '';
+        });
+        showFields(detail, group.id);
+        stage.firstElementChild.append(detail);
+      }
+    }
+
+    if (layout === 'overview') {
+      if (category) {
+        const group = groups.find(item => item.id === category);
+        stage.innerHTML = '<button type="button" class="back">← All preferences</button><section><h3></h3></section>';
+        stage.querySelector('h3').textContent = group.label;
+        showFields(stage.querySelector('section'), category);
+      } else {
+        stage.innerHTML = '<div class="list"></div>';
+        for (const group of groups) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.category = group.id;
+          button.innerHTML = '<strong></strong><small></small>';
+          button.firstElementChild.textContent = group.label + '  ›';
+          button.lastElementChild.dataset.summary = group.id;
+          stage.firstElementChild.append(button);
+        }
+      }
+    }
+
+    updateSummaries();
+    if (focusSelector) stage.querySelector(focusSelector)?.focus();
+  }
+
+  function updateSummaries() {
+    root.querySelector('[data-size-output]').textContent = size.value + ' px';
+    for (const group of groups) {
+      stage.querySelectorAll('[data-summary="' + group.id + '"]').forEach(node => {
+        node.textContent = group.summary();
+      });
+    }
+  }
+
+  function setConnection(button, connected) {
+    const status = button.closest('[data-agent]').querySelector('[data-status]');
+    button.textContent = connected ? 'Disconnect' : 'Connect';
+    status.textContent = connected ? 'Connected' : 'Available';
+    status.classList.toggle('connected', connected);
+    root.querySelector('[data-connect-all]').disabled = Array.from(root.querySelectorAll('[data-connect]')).every(control => control.textContent === 'Disconnect');
+  }
+
+  root.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.layout) {
+      layout = button.dataset.layout;
+      category = layout === 'overview' ? '' : 'pet';
+      render();
+    }
+    if (button.dataset.category) {
+      category = button.dataset.category;
+      render(layout === 'overview' ? '.back' : '[data-category="' + category + '"]');
+    }
+    if (button.matches('.back')) {
+      const previous = category;
+      category = '';
+      render('[data-category="' + previous + '"]');
+    }
+    const map = root.querySelector('.position-map');
+    const move = root.querySelector('[data-move]');
+    if (button === move) {
+      map.hidden = !map.hidden;
+      move.setAttribute('aria-expanded', String(!map.hidden));
+    }
+    if (button.dataset.corner) {
+      position.value = button.dataset.corner;
+      map.hidden = true;
+      move.setAttribute('aria-expanded', 'false');
+      move.focus();
+    }
+    if (button.matches('[data-connect]')) setConnection(button, button.textContent === 'Connect');
+    if (button.matches('[data-connect-all]')) {
+      root.querySelectorAll('[data-connect]').forEach(control => setConnection(control, true));
+    }
+    if (button.matches('[data-refresh]')) {
+      root.querySelector('[data-agent-feedback]').textContent = '3 CLI agents detected';
+    }
+    if (button.matches('[data-reset-size]')) size.value = '72';
+    if (button.matches('[data-reset-model]')) {
+      model.value = '';
+      models[modelAgent.value] = '';
+    }
+    updateSummaries();
+  });
+  root.addEventListener('input', event => {
+    if (event.target === model) models[modelAgent.value] = model.value;
+    updateSummaries();
+  });
+  modelAgent.addEventListener('change', () => { model.value = models[modelAgent.value]; });
+  model.value = models[modelAgent.value];
+  render();
+})();
+</script>
+</body>
+</html>
