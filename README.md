@@ -114,6 +114,36 @@ Keep your pet visible while you work. Codex reports submitted turns, approval re
 
 You can report your own workflow stages with `omarchy-pet-studio activity SESSION EVENT`. Use a unique session name and one of `working`, `waiting`, `review`, `complete`, `failed`, or `clear`. For example, report `review` while a script runs its checks, then report `complete` on success or `failed` on error. Run `omarchy-pet-studio activity` to inspect the overlay’s current animation and aggregate state.
 
+## Agent notifications
+
+Pet Studio now tracks agent turns the way ChatGPT's desktop pet does. A small background service (`omarchy-pet-studio daemon`) keeps a prioritized activity list, so the pet, the Omarchy bar, native notifications, and the studio all agree on what is running, finished, blocked, or waiting for you.
+
+- **Omarchy-first setup** reads `~/.config/omarchy/defaults/agent` (with `local` mapped to Pi) and shows it at the top of **Preferences → Agent notifications**. **Connect** installs the hook for that agent in one click, with a timestamped backup of any files it changes.
+- **OpenCode, Codex, and Claude Code** hooks report turn start, approval/input requests, completion, errors, and interruptions. **Antigravity** and **Cursor Agent** are detected automatically through their desktop notifications. OpenCode uses the bundled local plugin; the Claude and Codex installers merge into their normal hook configuration and preserve existing hooks.
+- **The pet shows the state**: a color-coded badge counts unread items (amber needs input, red blocked, green ready, accent running), a transient speech bubble names the agent and project, and clicking the badge opens the **Activity tray**. Rows jump to the agent's Hyprland window; `✕` dismisses one, **Clear read** removes finished items, and **Mute notifications** silences everything.
+- **Native Omarchy notifications** use `org.freedesktop.Notifications` with the `omarchy-sticky` hint for needs-input/ready/blocked cards, `replaces_id` updates per session, click-to-focus, focus suppression in **When unfocused** mode, and an optional `pw-play` sound. Dismissing or focusing a session closes its card.
+- **Desktop agent apps are read-only**: the service watches the existing `systemd-inhibit` entry for T3 Code's "Agents are working" lock and Omarchy's `~/.local/state/omarchy/notifications/{live,history}.json`. It does not modify T3 Code, Hermes, Orca, Cursor, or any other app.
+- **Preferences** also controls **When unfocused / Always / Off**, which states notify you, the pet badge and bubble, sound, the desktop-app watcher, and whether tracking continues while the pet is hidden. The bar widget shows a live status dot and an **Agent activity** list in its panel.
+
+![Agent notifications in Preferences with the Omarchy default agent connected](docs/screenshots/agent-notifications.png)
+
+| Desktop pet badge and bubble | Activity tray |
+| --- | --- |
+| [![Desktop pet with an unread badge and a ready-to-review bubble](docs/screenshots/pet-notifications.png)](docs/screenshots/pet-notifications.png) | [![Agent activity tray with needs input, blocked, ready, and running rows](docs/screenshots/activity-tray.png)](docs/screenshots/activity-tray.png) |
+
+The activity service records only a session id, agent name, project folder basename, state, short status, and (when available) the window/PID used for click-to-focus. It does not collect prompts, transcripts, file contents, or command output. Run `bin/install-agent-hooks` to connect Codex, OpenCode, and Claude Code from the CLI, or use **Connect** in Preferences. The daemon starts automatically on the first hook event or when the pet is shown.
+
+```sh
+omarchy-pet-studio hooks status
+omarchy-pet-studio hooks install --all
+omarchy-pet-studio activity                 # current state, sessions, unread count
+omarchy-pet-studio activity deploy complete "Deploy finished"
+omarchy-pet-studio focus codex:SESSION       # focus the window and mark it read
+omarchy-pet-studio dismiss codex:SESSION
+omarchy-pet-studio mute toggle
+omarchy-pet-studio stop                     # stop the pet and the activity service
+```
+
 ## CLI
 
 ```sh
@@ -129,10 +159,21 @@ omarchy-pet-studio generate codex "Cute pixel art cat" --reference ./my-cat.jpg 
 omarchy-pet-studio generate codex --reference ./my-cat.jpg --json
 omarchy-pet-studio overlay ./example.codex-pet
 omarchy-pet-studio show
+omarchy-pet-studio hide
 omarchy-pet-studio state running
 omarchy-pet-studio toggle
 omarchy-pet-studio wave
 omarchy-pet-studio stop
+omarchy-pet-studio hooks status --json
+omarchy-pet-studio hooks install --all
+omarchy-pet-studio hooks uninstall claude
+omarchy-pet-studio activity
+omarchy-pet-studio activity build waiting "Waiting for approval"
+omarchy-pet-studio focus codex:SESSION
+omarchy-pet-studio dismiss codex:SESSION
+omarchy-pet-studio mark-read codex:SESSION
+omarchy-pet-studio clear-read
+omarchy-pet-studio mute toggle
 ```
 
 Run `overlay` in its own terminal or in the background. State names are `idle`, `running-right`, `running-left`, `waving`, `jumping`, `failed`, `waiting`, `running`, and `review`. Agents can set the state by calling the CLI.

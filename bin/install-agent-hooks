@@ -3,7 +3,16 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 app="$HOME/.local/bin/omarchy-pet-studio"
 if [[ ! -x "$app" ]]; then
-    app="$(command -v omarchy-pet-studio)"
+    app="$(command -v omarchy-pet-studio || true)"
+fi
+if [[ -z "$app" && -x "$root/build/omarchy-pet-studio" ]]; then
+    app="$root/build/omarchy-pet-studio"
+fi
+
+# One implementation of the backup-and-merge installers lives in the app so the
+# CLI and the Preferences dialog behave identically.
+if [[ -n "$app" && -x "$app" ]] && "$app" hooks status >/dev/null 2>&1; then
+    exec "$app" hooks install codex opencode claude
 fi
 
 opencode="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
@@ -11,17 +20,16 @@ plugin="$opencode/plugins/omarchy-pet-studio-activity"
 install -Dm644 "$root/integrations/opencode/package.json" "$plugin/package.json"
 install -Dm644 "$root/integrations/opencode/server.js" "$plugin/server.js"
 
-python - "$app" "${CODEX_HOME:-$HOME/.codex}/hooks.json" <<'PYTHON'
+python - "${CODEX_HOME:-$HOME/.codex}/hooks.json" <<'PYTHON'
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import sys
 import tempfile
 
-app, hooks_file = sys.argv[1:]
+hooks_file = sys.argv[1]
 hooks_path = Path(hooks_file).resolve()
 
 def write(path, text):
@@ -42,8 +50,8 @@ def write(path, text):
 
 existing = json.loads(hooks_path.read_text()) if hooks_path.exists() else {}
 hooks = existing.setdefault("hooks", {})
-command = shlex.join([app, "codex-hook"])
-handler = {"type": "command", "command": command, "timeout": 1}
+command = "omarchy-pet-studio hook codex"
+handler = {"type": "command", "command": command, "timeout": 5}
 changed = False
 for name in ("UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop", "Interrupt", "SessionEnd"):
     groups = hooks.setdefault(name, [])

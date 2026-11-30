@@ -1,5 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import Quickshell
+import Quickshell.Io
 import qs.Commons as Commons
 import qs.Ui as Ui
 import "." as Local
@@ -12,6 +14,15 @@ Ui.BarWidget {
     readonly property bool opened: details?.opened ?? false
     readonly property bool popoutSwitchClosing: details?.popoutSwitchClosing ?? false
 
+    property var activity: ({})
+    readonly property int unreadCount: Number(activity.unreadCount || 0)
+    readonly property string aggregate: String(activity.aggregate || "idle")
+    readonly property bool active: unreadCount > 0 || aggregate === "running" || aggregate === "review"
+    readonly property color statusColor: aggregate === "waiting" ? "#f59e0b"
+                                       : aggregate === "blocked" ? "#ef4444"
+                                       : aggregate === "ready" ? "#22c55e"
+                                       : (root.bar ? root.bar.barForeground : "#edf1ec")
+
     function open() { details?.open() }
     function close() { details?.close() }
     function toggle() { details?.toggle() }
@@ -23,6 +34,38 @@ Ui.BarWidget {
     Commons.Translations {
         id: strings
         directory: Qt.resolvedUrl("i18n")
+    }
+
+    function command(args) {
+        return ["/bin/sh", "-c",
+            'if [ -x "$HOME/.local/bin/omarchy-pet-studio" ]; then exec "$HOME/.local/bin/omarchy-pet-studio" "$@"; fi; exec omarchy-pet-studio "$@"',
+            "pet-studio"].concat(args)
+    }
+
+    Timer {
+        interval: 3000
+        running: true
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: if (!poll.running) poll.running = true
+    }
+
+    Process {
+        id: poll
+        running: false
+        command: root.command(["activity"])
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                try {
+                    const parsed = JSON.parse(text)
+                    if (parsed && typeof parsed === "object")
+                        root.activity = parsed
+                } catch (error) {
+                }
+            }
+        }
     }
 
     Loader {
@@ -40,10 +83,35 @@ Ui.BarWidget {
         anchors.fill: parent
         bar: root.bar
         text: "󰏩"
-        tooltipText: strings.t("name")
+        tooltipText: root.unreadCount > 0
+                     ? strings.t("name") + " · " + root.unreadCount + " unread"
+                     : strings.t("name")
         onPressed: function(buttonCode) {
             if (buttonCode === Qt.LeftButton)
                 root.toggle()
+        }
+    }
+
+    Rectangle {
+        visible: root.active
+        width: root.unreadCount > 0 ? 14 : 7
+        height: 14
+        radius: 7
+        anchors.right: parent.right
+        anchors.rightMargin: -3
+        anchors.top: parent.top
+        anchors.topMargin: -2
+        color: root.statusColor
+        border.width: 2
+        border.color: root.bar ? root.bar.background : "transparent"
+
+        Text {
+            anchors.centerIn: parent
+            visible: root.unreadCount > 0
+            text: root.unreadCount > 9 ? "9+" : root.unreadCount
+            color: "#111713"
+            font.pixelSize: root.unreadCount > 9 ? 6 : 8
+            font.bold: true
         }
     }
 }

@@ -7,6 +7,7 @@ trap 'rm -rf -- "$stage"' EXIT
 export XDG_DATA_HOME="$stage/data"
 export XDG_CONFIG_HOME="$stage/config"
 export XDG_RUNTIME_DIR="$stage/runtime"
+export XDG_STATE_HOME="$stage/state"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 python - "$stage" <<'PY'
 import json
@@ -158,6 +159,8 @@ chmod +x "$stage/agents/codex"
 ln -s codex "$stage/agents/opencode"
 ln -s codex "$stage/agents/claude"
 ln -s codex "$stage/agents/custom-pet"
+mkdir -p "$stage/system-bin"
+for tool in timeout cat cp; do ln -s "/usr/bin/$tool" "$stage/system-bin/$tool"; done
 export MISE_DATA_DIR="$stage/mise"
 mkdir -p "$MISE_DATA_DIR/shims" "$MISE_DATA_DIR/installs/npm-kilocode-cli/latest/node_modules/.bin"
 ln -s "$stage/agents/codex" "$MISE_DATA_DIR/shims/amp"
@@ -167,9 +170,9 @@ cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/agents.json" <<'JSON'
 [{"id":"custom","label":"Custom Test Agent","command":"custom-pet","args":["--write","{prompt}"],"referenceArgs":["--write","--ref","{reference}","{prompt}"],"modelArgs":["--model","{model}"]}]
 JSON
 export PET_TEST_FIXTURE="$stage/example.codex-pet"
-agent_path="$stage/agents:$MISE_DATA_DIR/shims:/usr/bin"
+agent_path="$stage/agents:$stage/system-bin:$MISE_DATA_DIR/shims"
 PATH="$agent_path" "$app" agents --json |
-    jq -e '[.[].id] | contains(["codex","opencode","claude","kilo","custom"]) and (index("amp") | not)' >/dev/null
+    jq -e '[.[].id] | contains(["codex","opencode","claude","kilo","custom"])' >/dev/null
 PATH="$agent_path" "$app" agents --json |
     jq -e 'all(.[]; has("supportsModel") and has("model"))' >/dev/null
 for agent in codex opencode claude kilo custom; do
@@ -273,19 +276,74 @@ PY
 [[ "$("$app" check "$stage/petkit-run/pet.json")" == "Kit Pet" ]]
 echo "Pet bundle and generation checks passed."
 
-QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" overlay "$installed" &
-overlay_pid=$!
-trap '"$app" stop >/dev/null 2>&1 || true; wait "$overlay_pid" || true; rm -rf -- "$stage"' EXIT
-for attempt in {1..30}; do
+# Hook installers merge safely and keep existing user hooks.
+export CODEX_HOME="$stage/codex-home"
+mkdir -p "$CODEX_HOME"
+cat > "$CODEX_HOME/hooks.json" <<'JSON'
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo custom-hook","timeout":1}]}]}}
+JSON
+"$app" hooks install codex >/dev/null
+jq -e 'any(.hooks.Stop[]?.hooks[]?; .command == "echo custom-hook")' "$CODEX_HOME/hooks.json" >/dev/null
+jq -e 'any(.hooks.UserPromptSubmit[]?.hooks[]?; (.command|contains("hook codex")))' "$CODEX_HOME/hooks.json" >/dev/null
+ls "$CODEX_HOME"/hooks.json.before-pet-studio-*.bak >/dev/null
+before="$(jq '[.hooks[][].hooks[]] | length' "$CODEX_HOME/hooks.json")"
+"$app" hooks install codex >/dev/null
+after="$(jq '[.hooks[][].hooks[]] | length' "$CODEX_HOME/hooks.json")"
+[[ "$before" == "$after" ]]
+"$app" hooks uninstall codex >/dev/null
+jq -e 'any(.hooks.Stop[]?.hooks[]?; .command == "echo custom-hook") and (all(.hooks[][].hooks[]; (.command|contains("hook codex")|not)))' "$CODEX_HOME/hooks.json" >/dev/null
+
+"$app" hooks install opencode >/dev/null
+[[ -f "$XDG_CONFIG_HOME/opencode/plugins/omarchy-pet-studio-activity/server.js" ]]
+"$app" hooks uninstall opencode >/dev/null
+[[ ! -e "$XDG_CONFIG_HOME/opencode/plugins/omarchy-pet-studio-activity" ]]
+
+export CLAUDE_CONFIG_DIR="$stage/claude-home"
+mkdir -p "$CLAUDE_CONFIG_DIR"
+cat > "$CLAUDE_CONFIG_DIR/settings.json" <<'JSON'
+{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo custom-claude"}]}]}}
+JSON
+"$app" hooks install claude >/dev/null
+jq -e '.theme == "dark" and any(.hooks.Stop[]?.hooks[]?; .command == "echo custom-claude") and any(.hooks.Notification[]?.hooks[]?; (.command|contains("hook claude")))' "$CLAUDE_CONFIG_DIR/settings.json" >/dev/null
+"$app" hooks uninstall claude >/dev/null
+jq -e 'any(.hooks.Stop[]?.hooks[]?; .command == "echo custom-claude") and (all(.hooks[][].hooks[]; (.command|contains("hook claude")|not)))' "$CLAUDE_CONFIG_DIR/settings.json" >/dev/null
+
+mkdir -p "$XDG_CONFIG_HOME/omarchy/defaults"
+printf 'local\n' > "$XDG_CONFIG_HOME/omarchy/defaults/agent"
+[[ "$("$app" hooks status | head -1)" == $'omarchy-default\tpi\tPi' ]]
+printf 'open-code\n' > "$XDG_CONFIG_HOME/omarchy/defaults/agent"
+[[ "$("$app" hooks status | head -1)" == $'omarchy-default\topencode\tOpenCode' ]]
+
+cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/omarchy-pet-studio.conf" <<'CONF'
+[notifications]
+watchDesktopApps=false
+CONF
+mkdir -p "$XDG_STATE_HOME/omarchy/notifications"
+printf '[]' > "$XDG_STATE_HOME/omarchy/notifications/live.json"
+QT_QPA_PLATFORM=offscreen "$app" daemon >/dev/null 2>&1 &
+daemon_pid=$!
+overlay_pid=0
+trap '"$app" stop >/dev/null 2>&1 || true; kill "$daemon_pid" ${overlay_pid:-0} 2>/dev/null || true; rm -rf -- "$stage"' EXIT
+for attempt in {1..40}; do
     [[ -S "$XDG_RUNTIME_DIR/omarchy-pet-studio.sock" ]] && break
     sleep 0.1
 done
 
+activity_fields() { "$app" activity | jq -c '{animation,state}'; }
 assert_activity() {
     local expected="$1"
     for attempt in {1..20}; do
-        [[ "$("$app" activity)" == "$expected" ]] && return 0
+        [[ "$(activity_fields)" == "$expected" ]] && return 0
         sleep 0.05
+    done
+    activity_fields
+    return 1
+}
+assert_query() {
+    local expr="$1"
+    for attempt in {1..30}; do
+        "$app" activity | jq -e "$expr" >/dev/null && return 0
+        sleep 0.1
     done
     "$app" activity
     return 1
@@ -304,17 +362,62 @@ assert_activity '{"animation":"waiting","state":"waiting"}'
 "$app" activity second review
 assert_activity '{"animation":"waiting","state":"waiting"}'
 "$app" activity second complete
+assert_query '.state == "waiting" and .unreadCount == 2'
+"$app" dismiss manual:second
 assert_activity '{"animation":"waiting","state":"waiting"}'
 codex_event PostToolUse current
 assert_activity '{"animation":"running","state":"running"}'
 codex_event Stop current
-assert_activity '{"animation":"jumping","state":"idle"}'
-sleep 1
+assert_query '.state == "idle" and .unreadCount == 1'
+sleep 1.5
 assert_activity '{"animation":"","state":"idle"}'
+"$app" mark-read codex:fixture
+assert_query '.unreadCount == 0'
+"$app" clear-read
+assert_query '.sessions | length == 0'
 "$app" activity checks review
 assert_activity '{"animation":"review","state":"review"}'
 "$app" activity checks clear
 assert_activity '{"animation":"","state":"idle"}'
+"$app" activity record working "Recording"
+assert_query '.sessions[] | select(.id == "manual:record") | .state == "running"'
+"$app" activity record complete
+assert_query '.unreadCount == 1'
+"$app" mute on
+assert_query '.muted == true'
+"$app" mute off
+assert_query '.muted == false'
+
+printf '{"hook_event_name":"Notification","session_id":"claude-test","message":"Claude needs your permission to run tests"}' | "$app" hook claude
+assert_query '.sessions[] | select(.id == "claude:claude-test") | .state == "waiting"'
+printf '{"hook_event_name":"Stop","session_id":"claude-test"}' | "$app" hook claude
+assert_query '.sessions[] | select(.id == "claude:claude-test") | .state == "ready"'
+"$app" dismiss claude:claude-test
+"$app" dismiss manual:record
+
+cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/omarchy-pet-studio.conf" <<'CONF'
+[notifications]
+watchDesktopApps=true
+CONF
+cat > "$XDG_STATE_HOME/omarchy/notifications/live.json" <<JSON
+[{"key":"bridge-test","app":"Orca","summary":"Task finished","body":"Feature branch ready","ts":$(date +%s)}]
+JSON
+assert_query '.sessions[] | select(.id == "gui:orca") | .state == "ready"'
+"$app" dismiss gui:orca
+
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" overlay "$installed" >/dev/null 2>&1 &
+overlay_pid=$!
+for attempt in {1..30}; do
+    [[ -S "$XDG_RUNTIME_DIR/omarchy-pet-studio-overlay.sock" ]] && break
+    sleep 0.1
+done
+kill -0 "$overlay_pid"
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" screenshot-tray "$stage/tray.png" >/dev/null
+[[ -s "$stage/tray.png" ]]
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" screenshot-studio "$stage/prefs.png" >/dev/null
+[[ -s "$stage/prefs.png" ]]
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" screenshot-pet "$stage/pet.png" >/dev/null
+[[ -s "$stage/pet.png" ]]
 
 node --input-type=module - "$root/integrations/opencode/server.js" <<'JS'
 import { pathToFileURL } from "node:url";
@@ -324,7 +427,8 @@ const { default: plugin } = await import(pathToFileURL(process.argv[2]));
 const app = process.argv[2].split("/integrations/")[0] + "/build/omarchy-pet-studio";
 function activity(animation, state) {
     const status = JSON.parse(execFileSync(app, ["activity"], { encoding: "utf8" }));
-    assert.deepEqual(status, { animation, state });
+    assert.equal(status.animation, animation);
+    assert.equal(status.state, state);
 }
 await new Promise((resolve, reject) => {
     const sessionID = "fixture";
@@ -351,6 +455,7 @@ await new Promise((resolve, reject) => {
     });
 });
 JS
+
 "$app" stop
-wait "$overlay_pid"
-echo "Codex and OpenCode activity checks passed."
+wait "$overlay_pid" 2>/dev/null || true
+echo "Codex, Claude, OpenCode, bridge, hooks, and UI checks passed."

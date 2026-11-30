@@ -13,6 +13,12 @@ Ui.Panel {
     property Item hostWidget: null
     property string errorText: ""
 
+    readonly property var activity: (root.hostWidget && root.hostWidget.activity)
+                                    ? root.hostWidget.activity : ({})
+    readonly property var sessions: (activity.sessions || []).slice(0, 5)
+    readonly property int unreadCount: Number(activity.unreadCount || 0)
+    readonly property bool muted: activity.muted === true
+
     function open() {
         errorText = ""
         controller.show()
@@ -28,6 +34,14 @@ Ui.Panel {
         errorText = ""
         action.command = command(args)
         action.running = true
+    }
+
+    function stateColor(state) {
+        if (state === "waiting") return "#f59e0b"
+        if (state === "blocked") return "#ef4444"
+        if (state === "ready") return "#22c55e"
+        if (state === "review" || state === "running") return root.bar ? root.bar.urgent : "#ffd60a"
+        return root.barForeground
     }
 
     Commons.Translations {
@@ -65,13 +79,169 @@ Ui.Panel {
                 width: parent.width
                 spacing: Commons.Style.space(6)
 
+                Row {
+                    width: parent.width
+                    spacing: 6
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: strings.t("activity")
+                        color: root.barForeground
+                        font.family: Commons.Style.font.family
+                        font.pixelSize: Commons.Style.font.subtitle
+                        font.bold: true
+                    }
+
+                    Rectangle {
+                        visible: root.unreadCount > 0
+                        width: badgeText.implicitWidth + 12
+                        height: 18
+                        radius: 9
+                        color: Qt.rgba(0.96, 0.62, 0.04, 0.18)
+                        Text {
+                            id: badgeText
+                            anchors.centerIn: parent
+                            text: root.unreadCount
+                            color: "#f59e0b"
+                            font.family: Commons.Style.font.family
+                            font.pixelSize: Commons.Style.font.caption
+                            font.bold: true
+                        }
+                    }
+
+                }
+
+                Column {
+                    width: parent.width
+                    spacing: 2
+                    visible: root.sessions.length > 0
+
+                    Repeater {
+                        model: root.sessions
+
+                        delegate: Rectangle {
+                            id: row
+                            required property var modelData
+                            width: parent.width
+                            height: 40
+                            radius: 7
+                            color: rowArea.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : "transparent"
+
+                            Rectangle {
+                                id: dot
+                                width: 8
+                                height: 8
+                                radius: 4
+                                anchors.left: parent.left
+                                anchors.leftMargin: 6
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: root.stateColor(row.modelData.state)
+                            }
+
+                            Column {
+                                anchors.left: dot.right
+                                anchors.leftMargin: 8
+                                anchors.right: dismiss.left
+                                anchors.rightMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 1
+
+                                Text {
+                                    width: parent.width
+                                    textFormat: Text.PlainText
+                                    text: row.modelData.label
+                                    color: root.barForeground
+                                    font.family: Commons.Style.font.family
+                                    font.pixelSize: Commons.Style.font.body
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    textFormat: Text.PlainText
+                                    text: {
+                                        const s = row.modelData
+                                        let value = s.status
+                                        if (s.project)
+                                            value += " · " + s.project
+                                        return value
+                                    }
+                                    color: root.barForeground
+                                    opacity: 0.65
+                                    font.family: Commons.Style.font.family
+                                    font.pixelSize: Commons.Style.font.caption
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Rectangle {
+                                id: dismiss
+                                width: 20
+                                height: 20
+                                radius: 6
+                                anchors.right: parent.right
+                                anchors.rightMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: dismissArea.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : "transparent"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "✕"
+                                    color: root.barForeground
+                                    opacity: 0.6
+                                    font.pixelSize: 10
+                                }
+                                MouseArea {
+                                    id: dismissArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.run(["dismiss", row.modelData.id])
+                                }
+                            }
+
+                            MouseArea {
+                                id: rowArea
+                                anchors.fill: parent
+                                anchors.rightMargin: 28
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.run(["focus", row.modelData.id])
+                            }
+                        }
+                    }
+                }
+
                 Text {
+                    width: parent.width
+                    visible: root.sessions.length === 0
                     textFormat: Text.PlainText
-                    text: strings.t("name")
+                    text: strings.t("noActivity")
                     color: root.barForeground
+                    opacity: 0.6
                     font.family: Commons.Style.font.family
-                    font.pixelSize: Commons.Style.font.subtitle
-                    font.bold: true
+                    font.pixelSize: Commons.Style.font.body
+                    wrapMode: Text.Wrap
+                }
+
+                Row {
+                    width: parent.width
+                    spacing: 6
+                    visible: root.sessions.length > 0
+
+                    Ui.Button {
+                        width: (parent.width - parent.spacing) / 2
+                        focusable: true
+                        text: root.muted ? strings.t("unmute") : strings.t("mute")
+                        onClicked: root.run(["mute", "toggle"])
+                    }
+
+                    Ui.Button {
+                        width: (parent.width - parent.spacing) / 2
+                        focusable: true
+                        text: strings.t("clearRead")
+                        onClicked: root.run(["clear-read"])
+                    }
                 }
 
                 Ui.Button {

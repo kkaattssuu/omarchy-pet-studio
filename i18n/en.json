@@ -3,5 +3,10 @@
   "toggle": "Show or hide desktop pet",
   "studio": "Open Pet Studio",
   "preferences": "Pet preferences",
-  "error": "Could not run Pet Studio."
+  "error": "Could not run Pet Studio.",
+  "activity": "Agent activity",
+  "noActivity": "No agent activity right now.",
+  "mute": "Mute notifications",
+  "unmute": "Unmute notifications",
+  "clearRead": "Clear read"
 }

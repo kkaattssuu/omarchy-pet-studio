@@ -1,18 +1,59 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
-function send(session, activity) {
+const project = basename(process.cwd() || "workspace");
+
+function ensureDaemon() {
+    const app = process.env.OMARCHY_PET_STUDIO
+        || join(process.env.HOME || "", ".local/bin/omarchy-pet-studio");
+    try {
+        const child = spawn(app, ["daemon"], { detached: true, stdio: "ignore" });
+        child.unref();
+    } catch {
+    }
+}
+
+function send(session, activity, detail = "") {
     const runtime = process.env.XDG_RUNTIME_DIR;
     if (!runtime)
         return Promise.resolve();
+    const socketPath = join(runtime, "omarchy-pet-studio.sock");
+    if (!existsSync(socketPath))
+        ensureDaemon();
     return new Promise((resolve) => {
-        const socket = createConnection(join(runtime, "omarchy-pet-studio.sock"));
-        socket.setTimeout(150, () => socket.destroy());
-        socket.on("error", () => socket.destroy());
-        socket.once("close", resolve);
-        socket.once("connect", () => {
-            socket.end(JSON.stringify({ session: `opencode:${session}`, activity }) + "\n");
-        });
+        const connect = (attempt) => {
+            let retrying = false;
+            const socket = createConnection(socketPath);
+            socket.setTimeout(150, () => socket.destroy());
+            socket.on("error", () => {
+                socket.destroy();
+                if (attempt === 0) {
+                    retrying = true;
+                    ensureDaemon();
+                    setTimeout(() => connect(1), 250);
+                } else {
+                    resolve();
+                }
+            });
+            socket.once("close", () => {
+                if (!retrying)
+                    resolve();
+            });
+            socket.once("connect", () => {
+                socket.end(JSON.stringify({
+                    session: `opencode:${session}`,
+                    activity,
+                    agent: "opencode",
+                    label: "OpenCode",
+                    project,
+                    detail,
+                    pid: process.pid,
+                }) + "\n");
+            });
+        };
+        connect(0);
     });
 }
 
@@ -51,7 +92,11 @@ export default {
                     for (const id of pending.get(sessionID) ?? [])
                         owners.delete(id);
                     pending.delete(sessionID);
-                    await send(sessionID, lifecycle.get(type));
+                    const kind = type === "session.execution.succeeded" ? "Turn finished"
+                        : type === "session.execution.failed" ? "Run failed"
+                        : type === "session.execution.interrupted" ? "Interrupted"
+                        : "Session closed";
+                    await send(sessionID, lifecycle.get(type), kind);
                     continue;
                 }
 
@@ -73,13 +118,13 @@ export default {
                     waiting.add(key);
                     pending.set(session, waiting);
                     owners.set(key, session);
-                    await send(session, "waiting");
+                    await send(session, "waiting", kind === "permission" ? "Needs approval" : "Needs input");
                 } else {
                     owners.delete(key);
                     waiting.delete(key);
                     if (!waiting.size) {
                         pending.delete(session);
-                        await send(session, "working");
+                        await send(session, "working", "Resumed");
                     }
                 }
             }

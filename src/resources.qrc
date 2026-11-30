@@ -1,7 +1,10 @@
 <RCC>
   <qresource prefix="/">
     <file>Main.qml</file>
+    <file>Tray.qml</file>
     <file>petkit.py</file>
     <file alias="icon.png">../assets/icon.png</file>
+    <file alias="integrations/opencode/server.js">../integrations/opencode/server.js</file>
+    <file alias="integrations/opencode/package.json">../integrations/opencode/package.json</file>
   </qresource>
 </RCC>

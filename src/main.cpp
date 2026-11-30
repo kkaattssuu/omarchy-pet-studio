@@ -1,5 +1,10 @@
+#include "activity.h"
 #include "agents.h"
+#include "bridge.h"
 #include "filepicker.h"
+#include "hooks.h"
+#include "hyprland.h"
+#include "notifier.h"
 #include "pet.h"
 
 #include <LayerShellQt/Window>
@@ -8,14 +13,17 @@
 #include <QIcon>
 #include <QImageIOHandler>
 #include <QImageReader>
+#include <QLinearGradient>
 #include <QStyleHints>
 #include <QMouseEvent>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileSystemWatcher>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
@@ -25,6 +33,7 @@
 #include <QQmlContext>
 #include <QQuickPaintedItem>
 #include <QQuickStyle>
+#include <QQuickView>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSet>
@@ -32,6 +41,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QThread>
 #include <cstdio>
 #include <signal.h>
 #include <unistd.h>
@@ -45,6 +55,9 @@ class Sprite : public QQuickPaintedItem {
     Q_PROPERTY(QString bundle READ bundle WRITE setBundle NOTIFY bundleChanged)
     Q_PROPERTY(QString animation READ animation WRITE setAnimation NOTIFY animationChanged)
     Q_PROPERTY(bool reducedMotion READ reducedMotion WRITE setReducedMotion NOTIFY reducedMotionChanged)
+    Q_PROPERTY(int badgeCount READ badgeCount WRITE setBadgeCount NOTIFY badgeChanged)
+    Q_PROPERTY(QString badgeColor READ badgeColor WRITE setBadgeColor NOTIFY badgeChanged)
+    Q_PROPERTY(bool badgeVisible READ badgeVisible WRITE setBadgeVisible NOTIFY badgeChanged)
 public:
     explicit Sprite(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent)
     {
@@ -132,6 +145,36 @@ public:
         emit reducedMotionChanged();
     }
 
+    int badgeCount() const { return countBadge; }
+    void setBadgeCount(int value)
+    {
+        if (countBadge == value)
+            return;
+        countBadge = value;
+        update();
+        emit badgeChanged();
+    }
+
+    QString badgeColor() const { return badgeTint; }
+    void setBadgeColor(const QString &value)
+    {
+        if (badgeTint == value)
+            return;
+        badgeTint = value;
+        update();
+        emit badgeChanged();
+    }
+
+    bool badgeVisible() const { return showBadge; }
+    void setBadgeVisible(bool value)
+    {
+        if (showBadge == value)
+            return;
+        showBadge = value;
+        update();
+        emit badgeChanged();
+    }
+
     void wave()
     {
         react("waving");
@@ -163,6 +206,10 @@ public:
     void mousePressEvent(QMouseEvent *event) override
     {
         if (event->button() == Qt::LeftButton) {
+            if (showBadge && badgeRect.contains(event->position())) {
+                emit trayRequested();
+                return;
+            }
             pressPosition = event->position();
             setKeepMouseGrab(true);
         } else if (event->button() == Qt::RightButton) {
@@ -216,13 +263,33 @@ public:
         painter->drawImage(target, pet.sheet,
                            QRect(frame * Pet::cellWidth, row * Pet::cellHeight,
                                  Pet::cellWidth, Pet::cellHeight));
+
+        if (!showBadge)
+            return;
+        const qreal radius = qMax<qreal>(10, boundingRect().width() * 0.1);
+        const QPointF center(boundingRect().right() - radius - 2, boundingRect().top() + radius + 2);
+        badgeRect = QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2);
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setPen(QPen(QColor("#111713"), 2));
+        painter->setBrush(QColor(badgeTint.isEmpty() ? QStringLiteral("#ffd60a") : badgeTint));
+        painter->drawEllipse(center, radius, radius);
+        const auto text = countBadge > 9 ? QStringLiteral("9+") : QString::number(countBadge);
+        painter->setPen(QColor("#111713"));
+        QFont font = painter->font();
+        font.setPixelSize(qRound(radius * (countBadge > 9 ? 0.8 : 1.05)));
+        font.setBold(true);
+        painter->setFont(font);
+        if (countBadge > 0)
+            painter->drawText(badgeRect, Qt::AlignCenter, text);
     }
 
 signals:
     void bundleChanged();
     void animationChanged();
     void reducedMotionChanged();
+    void badgeChanged();
     void hideRequested();
+    void trayRequested();
     void dragMoved(QPointF grabOffset, QPointF pointerPosition);
     void dragFinished();
 
@@ -241,106 +308,79 @@ private:
     bool dragging = false;
     QPointF pressPosition;
     QString stateBeforeDrag;
+    int countBadge = 0;
+    QString badgeTint = QStringLiteral("#ffd60a");
+    bool showBadge = false;
+    QRectF badgeRect;
 };
 
-class AgentActivity {
-public:
-    explicit AgentActivity(Sprite &sprite) : sprite(sprite)
-    {
-        clock.start();
-        expiry.setInterval(60000);
-        QObject::connect(&expiry, &QTimer::timeout, &sprite, [this] {
-            if (prune())
-                update();
-        });
-        expiry.start();
-    }
-
-    void accept(const QString &session, const QString &event, const QString &turn)
-    {
-        if (session.isEmpty() || session.size() > 256 || turn.size() > 256)
-            return;
-
-        const bool expired = prune();
-        const auto existing = sessions.constFind(session);
-        const bool known = existing != sessions.constEnd();
-        // Clear events for an older turn must not overwrite the current turn.
-        if (known && event != "working" && !turn.isEmpty() && !existing->turn.isEmpty() && turn != existing->turn) {
-            if (expired)
-                update();
-            return;
-        }
-
-        if (event == "working" || event == "waiting" || event == "review" ||
-            (event == "resume" && known)) {
-            if (sessions.size() < 256 || known) {
-                const auto activeTurn = turn.isEmpty() && known ? existing->turn : turn;
-                sessions.insert(session, {event == "resume" ? QStringLiteral("working") : event,
-                                          activeTurn, clock.elapsed()});
-                update();
-            }
-        } else if (event == "complete" || event == "failed" || event == "clear") {
-            const bool removed = sessions.remove(session) > 0;
-            if (removed || expired)
-                update();
-            if (removed && current != "waiting" && event != "clear")
-                sprite.react(event == "complete" ? QStringLiteral("jumping") : QStringLiteral("failed"));
-        } else if (expired) {
-            update();
-        }
-    }
-
-    QString state() const { return current.isEmpty() ? QStringLiteral("idle") : current; }
-
-private:
-    struct Session {
-        QString activity;
-        QString turn;
-        qint64 updated;
-    };
-
-    bool prune()
-    {
-        const auto cutoff = clock.elapsed() - 60 * 60 * 1000;
-        const auto size = sessions.size();
-        sessions.removeIf([cutoff](const auto &entry) { return entry.value().updated < cutoff; });
-        return size != sessions.size();
-    }
-
-    void update()
-    {
-        QString next;
-        for (const auto &session : std::as_const(sessions)) {
-            if (session.activity == "waiting") {
-                next = "waiting";
-                break;
-            }
-            if (session.activity == "review")
-                next = "review";
-            else if (next.isEmpty())
-                next = "running";
-        }
-        current = next;
-        sprite.setRestingAnimation(current, current == "waiting");
-    }
-
-    Sprite &sprite;
-    QHash<QString, Session> sessions;
-    QString current;
-    QElapsedTimer clock;
-    QTimer expiry;
-};
+static QString runtimeSocket(const QString &name)
+{
+    const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    return QDir(runtime).filePath(name);
+}
 
 static QString endpoint()
 {
-    const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    return QDir(runtime).filePath("omarchy-pet-studio.sock");
+    return runtimeSocket(QStringLiteral("omarchy-pet-studio.sock"));
+}
+
+static QString overlayEndpoint()
+{
+    return runtimeSocket(QStringLiteral("omarchy-pet-studio-overlay.sock"));
+}
+
+static bool sendDaemon(const QJsonObject &message, QJsonObject *response = nullptr)
+{
+    QLocalSocket socket;
+    socket.connectToServer(endpoint());
+    if (socket.state() != QLocalSocket::ConnectedState && !socket.waitForConnected(180))
+        return false;
+    const auto line = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
+    if (socket.write(line) != line.size())
+        return false;
+    if (socket.bytesToWrite() && !socket.waitForBytesWritten(300))
+        return false;
+    if (response) {
+        if (!socket.canReadLine() && !socket.waitForReadyRead(500))
+            return false;
+        *response = QJsonDocument::fromJson(socket.readLine()).object();
+    }
+    return true;
+}
+
+static bool ensureDaemon(int waitMs = 1800)
+{
+    {
+        QLocalSocket probe;
+        probe.connectToServer(endpoint());
+        if (probe.state() == QLocalSocket::ConnectedState || probe.waitForConnected(60))
+            return true;
+    }
+    QProcess::startDetached(QCoreApplication::applicationFilePath(), {QStringLiteral("daemon")});
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < waitMs) {
+        QLocalSocket probe;
+        probe.connectToServer(endpoint());
+        if (probe.state() == QLocalSocket::ConnectedState || probe.waitForConnected(40))
+            return true;
+        QThread::msleep(30);
+    }
+    return false;
+}
+
+static bool postActivity(const QJsonObject &event)
+{
+    if (!ensureDaemon())
+        return false;
+    return sendDaemon(event);
 }
 
 static bool messageOverlay(const QByteArray &message)
 {
     QLocalSocket socket;
-    socket.connectToServer(endpoint());
+    socket.connectToServer(overlayEndpoint());
     if (!socket.waitForConnected(150))
         return false;
     const auto line = message + '\n';
@@ -349,47 +389,34 @@ static bool messageOverlay(const QByteArray &message)
     return socket.bytesToWrite() == 0 || socket.waitForBytesWritten(300);
 }
 
-static QJsonObject readActivity()
+static bool overlayRunning()
 {
     QLocalSocket socket;
-    socket.connectToServer(endpoint());
-    if (!socket.waitForConnected(150))
-        return {};
-    socket.write("{\"queryActivity\":true}\n");
-    if (socket.bytesToWrite() && !socket.waitForBytesWritten(300))
-        return {};
-    if (!socket.canReadLine() && !socket.waitForReadyRead(300))
-        return {};
-    return QJsonDocument::fromJson(socket.readLine()).object();
+    socket.connectToServer(overlayEndpoint());
+    return socket.state() == QLocalSocket::ConnectedState || socket.waitForConnected(80);
 }
 
-static void sendActivity(const QString &session, const QString &event, const QString &turn = {})
+static QJsonObject readActivity()
 {
-    messageOverlay(QJsonDocument(QJsonObject{{"session", session}, {"activity", event}, {"turn", turn}})
-                       .toJson(QJsonDocument::Compact));
+    QJsonObject response;
+    if (sendDaemon({{"queryActivity", true}}, &response) && !response.isEmpty())
+        return response;
+    ActivityStore store;
+    store.load();
+    return store.activityJson();
 }
 
-static void codexHook()
+
+static bool runHook(const QString &agent)
 {
     QFile input;
     if (!input.open(stdin, QIODevice::ReadOnly))
-        return;
+        return false;
     const auto payload = QJsonDocument::fromJson(input.read(16 * 1024 * 1024)).object();
-    const auto session = payload.value("session_id").toString();
-    if (session.isEmpty())
-        return;
-    const auto hook = payload.value("hook_event_name").toString();
-    const auto turn = payload.value("turn_id").toString();
-    static const QHash<QString, QString> states{
-        {"UserPromptSubmit", "working"}, {"PermissionRequest", "waiting"},
-        {"PostToolUse", "resume"}, {"Interrupt", "clear"}, {"SessionEnd", "clear"}
-    };
-    if (hook == "Stop") {
-        sendActivity("codex:" + session, payload.value("last_assistant_message").toString().isEmpty()
-                                              ? QStringLiteral("clear") : QStringLiteral("complete"), turn);
-    } else if (states.contains(hook)) {
-        sendActivity("codex:" + session, states.value(hook), turn);
-    }
+    const auto event = Hooks::parseHookPayload(agent, payload);
+    if (event.isEmpty())
+        return true;
+    return postActivity(event);
 }
 
 static QByteArray overlayMessage(const QString &path)
@@ -421,11 +448,208 @@ struct OverlayPreferences {
     }
 };
 
+class TrayController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList sessions READ sessions NOTIFY sessionsChanged)
+    Q_PROPERTY(int unreadCount READ unreadCount NOTIFY sessionsChanged)
+    Q_PROPERTY(bool muted READ muted NOTIFY mutedChanged)
+    Q_PROPERTY(bool trayOpen READ trayOpen NOTIFY trayOpenChanged)
+    Q_PROPERTY(bool bubbleVisible READ bubbleVisible NOTIFY bubbleVisibleChanged)
+    Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
+    Q_PROPERTY(QString bubbleTitle READ bubbleTitle NOTIFY bubbleChanged)
+    Q_PROPERTY(QString bubbleDetail READ bubbleDetail NOTIFY bubbleChanged)
+    Q_PROPERTY(QString bubbleColor READ bubbleColor NOTIFY bubbleChanged)
+    Q_PROPERTY(QString accent READ accent NOTIFY accentChanged)
+public:
+    explicit TrayController(QObject *parent = nullptr) : QObject(parent)
+    {
+        bubbleTimer.setSingleShot(true);
+        bubbleTimer.setInterval(6000);
+        connect(&bubbleTimer, &QTimer::timeout, this, [this] {
+            if (!bubbleShown)
+                return;
+            bubbleShown = false;
+            emit bubbleVisibleChanged();
+            if (!open)
+                emit visibleChanged();
+        });
+    }
+
+    QVariantList sessions() const { return activitySessions; }
+    int unreadCount() const { return unread; }
+    bool muted() const { return isMuted; }
+    bool trayOpen() const { return open; }
+    bool bubbleVisible() const { return bubbleShown; }
+    bool visible() const { return open || bubbleShown; }
+    QString bubbleTitle() const { return title; }
+    QString bubbleDetail() const { return detail; }
+    QString bubbleColor() const { return bubbleTint; }
+    QString accent() const { return themeAccent; }
+
+    void apply(const QJsonObject &activity)
+    {
+        const auto nextAccent = readAccent();
+        if (nextAccent != themeAccent) {
+            themeAccent = nextAccent;
+            emit accentChanged();
+        }
+        activitySessions = activity.value("sessions").toArray().toVariantList();
+        unread = activity.value("unreadCount").toInt();
+        isMuted = activity.value("muted").toBool();
+        emit sessionsChanged();
+        emit mutedChanged();
+
+        QSet<QString> unreadNow;
+        QVariantMap first;
+        for (const auto &value : activitySessions) {
+            const auto session = value.toMap();
+            if (!session.value("unread").toBool())
+                continue;
+            unreadNow.insert(session.value("id").toString());
+            if (first.isEmpty())
+                first = session;
+        }
+        if (!hasApplied) {
+            hasApplied = true;
+            previousUnread = unreadNow;
+            return;
+        }
+        const bool untouched = first.isEmpty() || previousUnread.contains(first.value("id").toString());
+        previousUnread = unreadNow;
+        if (untouched || !QSettings().value("notifications/showBubble", true).toBool())
+            return;
+        const auto state = first.value("state").toString();
+        auto label = first.value("label").toString();
+        if (label.isEmpty())
+            label = first.value("agent").toString();
+        title = QStringLiteral("%1 · %2").arg(label, first.value("status").toString());
+        auto project = first.value("project").toString();
+        auto description = first.value("detail").toString();
+        if (!project.isEmpty() && !description.isEmpty())
+            detail = QStringLiteral("%1 — %2").arg(project, description);
+        else
+            detail = project.isEmpty() ? description : project;
+        bubbleTint = colorFor(state);
+        bubbleShown = true;
+        bubbleTimer.start();
+        emit bubbleChanged();
+        emit bubbleVisibleChanged();
+        emit visibleChanged();
+    }
+
+    Q_INVOKABLE QString colorFor(const QString &state) const
+    {
+        if (state == "waiting")
+            return QStringLiteral("#f59e0b");
+        if (state == "blocked")
+            return QStringLiteral("#ef4444");
+        if (state == "ready")
+            return QStringLiteral("#22c55e");
+        if (state == "review" || state == "running")
+            return themeAccent;
+        return QStringLiteral("#7d8b82");
+    }
+
+    Q_INVOKABLE void openTray()
+    {
+        bubbleShown = false;
+        open = true;
+        emit bubbleVisibleChanged();
+        emit trayOpenChanged();
+        emit visibleChanged();
+    }
+
+    Q_INVOKABLE void closeTray()
+    {
+        open = false;
+        emit trayOpenChanged();
+        emit visibleChanged();
+    }
+
+    Q_INVOKABLE void toggleTray()
+    {
+        if (open)
+            closeTray();
+        else
+            openTray();
+    }
+
+    Q_INVOKABLE void openBubbleTray()
+    {
+        bubbleShown = false;
+        emit bubbleVisibleChanged();
+        openTray();
+    }
+
+    Q_INVOKABLE void focusSession(const QString &id)
+    {
+        if (id.isEmpty())
+            return;
+        sendDaemon({{"focus", id}, {"markRead", id}});
+        closeTray();
+    }
+
+    Q_INVOKABLE void dismissSession(const QString &id)
+    {
+        if (id.isEmpty())
+            return;
+        sendDaemon({{"dismiss", id}});
+    }
+
+    Q_INVOKABLE void clearRead()
+    {
+        sendDaemon({{"clearRead", true}});
+    }
+
+    Q_INVOKABLE void toggleMute()
+    {
+        sendDaemon({{"mute", !isMuted}});
+    }
+
+signals:
+    void sessionsChanged();
+    void mutedChanged();
+    void trayOpenChanged();
+    void bubbleVisibleChanged();
+    void visibleChanged();
+    void bubbleChanged();
+    void accentChanged();
+
+private:
+    static QString readAccent()
+    {
+        QFile colors(QDir::homePath() + "/.local/state/omarchy/current/theme/colors.toml");
+        static const QRegularExpression pattern(
+            QStringLiteral("^\\s*accent\\s*=\\s*\"(#[0-9a-fA-F]{6})\""),
+            QRegularExpression::MultilineOption);
+        if (colors.open(QIODevice::ReadOnly)) {
+            const auto match = pattern.match(QString::fromUtf8(colors.readAll()));
+            if (match.hasMatch())
+                return match.captured(1);
+        }
+        return QStringLiteral("#ffd60a");
+    }
+
+    QVariantList activitySessions;
+    QSet<QString> previousUnread;
+    QTimer bubbleTimer;
+    int unread = 0;
+    bool isMuted = false;
+    bool open = false;
+    bool bubbleShown = false;
+    bool hasApplied = false;
+    QString themeAccent = QStringLiteral("#ffd60a");
+    QString title;
+    QString detail;
+    QString bubbleTint = QStringLiteral("#f59e0b");
+};
+
 static bool showOverlay(const QString &path)
 {
     if (path.isEmpty())
         throw std::runtime_error(QCoreApplication::translate("Studio", "Select or import a pet first.").toStdString());
     Pet::load(path);
+    ensureDaemon();
     if (messageOverlay(overlayMessage(path)))
         return true;
     QProcess process;
@@ -456,9 +680,151 @@ static QString removePetBundle(const QString &input)
     if (!active.isEmpty() && QDir::cleanPath(active) == QDir::cleanPath(path)) {
         settings.remove("active");
         settings.sync();
-        messageOverlay("{\"stop\":true}");
+        messageOverlay("{\"hide\":true}");
     }
     return name;
+}
+
+static void focusActivitySession(ActivityStore &store, const QString &id)
+{
+    const auto session = store.session(id);
+    if (session.id.isEmpty())
+        return;
+    auto window = session.window;
+    if (window.isEmpty() && session.pid > 0)
+        window = Hyprland::resolveWindow(session.pid).address;
+    if (window.isEmpty()) {
+        const auto needle = session.agent == "t3-code" ? QStringLiteral("T3Code") : session.label;
+        window = Hyprland::findByClass(needle).address;
+    }
+    if (!window.isEmpty())
+        Hyprland::focusWindow(window);
+    store.markRead(id);
+}
+
+static void writeSocket(QLocalSocket *socket, const QJsonObject &message)
+{
+    if (!socket || socket->state() != QLocalSocket::ConnectedState)
+        return;
+    socket->write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+    socket->flush();
+}
+
+static int runDaemon()
+{
+    const auto stateDir = QFileInfo(ActivityStore::statePath()).absolutePath();
+    QDir().mkpath(stateDir);
+    QLockFile lock(stateDir + "/daemon.lock");
+    if (!lock.tryLock(100))
+        return 0;
+
+    QLocalServer::removeServer(endpoint());
+    QLocalServer server;
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    if (!server.listen(endpoint()))
+        return 1;
+
+    ActivityStore store;
+    store.load();
+    DesktopNotifier notifier(&store);
+    GuiBridge bridge(&store);
+    bridge.start();
+
+    QList<QLocalSocket *> subscribers;
+    const auto broadcast = [&] {
+        for (auto *socket : std::as_const(subscribers))
+            writeSocket(socket, {{"activity", store.activityJson()}});
+    };
+    QObject::connect(&store, &ActivityStore::changed, &server, broadcast);
+    QObject::connect(&notifier, &DesktopNotifier::focusRequested, &server,
+                     [&store](const QString &id) { focusActivitySession(store, id); });
+
+    QTimer focusTimer;
+    focusTimer.setInterval(1500);
+    QObject::connect(&focusTimer, &QTimer::timeout, &server, [&] {
+        if (store.unreadCount() == 0)
+            return;
+        const auto activeWindow = Hyprland::activeWindow();
+        const auto active = activeWindow.value("address").toString();
+        if (active.isEmpty())
+            return;
+        const auto activeClass = activeWindow.value("class").toString();
+        for (const auto &session : store.orderedSessions()) {
+            if (!session.unread)
+                continue;
+            auto window = session.window;
+            if (window.isEmpty() && session.pid > 0)
+                window = Hyprland::resolveWindow(session.pid).address;
+            if ((!window.isEmpty() && window == active)
+                || (session.agent == "t3-code" && activeClass.contains("t3", Qt::CaseInsensitive))) {
+                store.markRead(session.id);
+                notifier.closeForSession(session.id);
+            }
+        }
+    });
+    focusTimer.start();
+
+    QObject::connect(&server, &QLocalServer::newConnection, &server, [&] {
+        while (auto *socket = server.nextPendingConnection()) {
+            socket->setReadBufferSize(65536);
+            QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+            QObject::connect(socket, &QLocalSocket::disconnected, &server,
+                             [&subscribers, socket] { subscribers.removeAll(socket); });
+            const auto readRequest = [&, socket] {
+                while (socket->canReadLine()) {
+                    const auto line = socket->readLine(65536);
+                    if (line.size() >= 65536)
+                        return;
+                    const auto request = QJsonDocument::fromJson(line).object();
+                    if (request.value("subscribe").toBool()) {
+                        if (!subscribers.contains(socket))
+                            subscribers.append(socket);
+                        writeSocket(socket, {{"activity", store.activityJson()}});
+                        continue;
+                    }
+                    if (request.value("queryActivity").toBool()) {
+                        writeSocket(socket, store.activityJson());
+                        socket->disconnectFromServer();
+                        continue;
+                    }
+                    if (request.contains("session")) {
+                        auto event = request;
+                        if (event.value("window").toString().isEmpty()) {
+                            const auto pid = static_cast<qint64>(event.value("pid").toDouble());
+                            if (pid > 0) {
+                                const auto window = Hyprland::resolveWindow(pid);
+                                if (window.isValid())
+                                    event["window"] = window.address;
+                            }
+                        }
+                        store.accept(event);
+                    }
+                    if (request.contains("markRead"))
+                        store.markRead(request.value("markRead").toString());
+                    if (request.contains("dismiss"))
+                        store.dismiss(request.value("dismiss").toString());
+                    if (request.value("clearRead").toBool())
+                        store.clearRead();
+                    if (request.contains("mute"))
+                        store.setMuted(request.value("mute").toBool());
+                    if (request.value("toggleMute").toBool())
+                        store.setMuted(!store.muted());
+                    if (request.contains("focus"))
+                        focusActivitySession(store, request.value("focus").toString());
+                    if (request.value("stop").toBool()) {
+                        const QJsonObject shutdown{{"shutdown", true}};
+                        for (auto *subscriber : std::as_const(subscribers))
+                            writeSocket(subscriber, shutdown);
+                        QTimer::singleShot(0, &server, &QCoreApplication::quit);
+                    }
+                }
+            };
+            QObject::connect(socket, &QLocalSocket::readyRead, &server, readRequest);
+            readRequest();
+        }
+    });
+
+    return QGuiApplication::exec();
 }
 
 struct DecodedReference {
@@ -587,6 +953,14 @@ class Studio : public QObject {
     Q_PROPERTY(int petWidth READ petWidth NOTIFY preferencesChanged)
     Q_PROPERTY(int petCorner READ petCorner NOTIFY preferencesChanged)
     Q_PROPERTY(bool reducedMotion READ reducedMotion NOTIFY preferencesChanged)
+    Q_PROPERTY(QVariantList hookAgents READ hookAgents NOTIFY hooksChanged)
+    Q_PROPERTY(QString omarchyAgent READ omarchyAgent NOTIFY hooksChanged)
+    Q_PROPERTY(QString omarchyAgentLabel READ omarchyAgentLabel NOTIFY hooksChanged)
+    Q_PROPERTY(bool omarchyAgentConnected READ omarchyAgentConnected NOTIFY hooksChanged)
+    Q_PROPERTY(QVariantMap notificationSettings READ notificationSettings NOTIFY notificationSettingsChanged)
+    Q_PROPERTY(QVariantList activitySessions READ activitySessions NOTIFY activityChanged)
+    Q_PROPERTY(int activityUnread READ activityUnread NOTIFY activityChanged)
+    Q_PROPERTY(bool activityMuted READ activityMuted NOTIFY activityChanged)
 public:
     Studio()
     {
@@ -595,6 +969,11 @@ public:
         if (!QFileInfo::exists(selected))
             selected.clear();
         refresh();
+        refreshHooks();
+        connect(&activityTimer, &QTimer::timeout, this, &Studio::pollActivity);
+        activityTimer.setInterval(1200);
+        activityTimer.start();
+        pollActivity();
         connect(&filePicker, &FilePicker::busyChanged, this, &Studio::choosingImportChanged);
         connect(&filePicker, &FilePicker::chosen, this, [this](const QUrl &url) {
             emit importSelectionFinished(tryImportPath(url.toLocalFile()));
@@ -700,6 +1079,112 @@ public:
     QVariantList pets() const { return entries; }
     QVariantList agents() const { return generationAgentOptions(availableAgents, savedAgentModels()); }
     bool loadingModels() const { return !loadingModelsForId.isEmpty(); }
+    QVariantList hookAgents() const { return hookStatuses; }
+    QString omarchyAgent() const { return defaultAgent; }
+    QString omarchyAgentLabel() const { return Hooks::agentLabel(defaultAgent); }
+    bool omarchyAgentConnected() const
+    {
+        if (defaultAgent.isEmpty())
+            return false;
+        for (const auto &value : hookStatuses) {
+            const auto status = value.toMap();
+            if (status.value("id").toString() == defaultAgent)
+                return status.value("installed").toBool();
+        }
+        return false;
+    }
+    QVariantMap notificationSettings() const
+    {
+        return {
+            {"mode", settings.value("notifications/mode", 0).toInt()},
+            {"notifyWaiting", settings.value("notifications/notifyWaiting", true).toBool()},
+            {"notifyReady", settings.value("notifications/notifyReady", true).toBool()},
+            {"notifyBlocked", settings.value("notifications/notifyBlocked", true).toBool()},
+            {"showBubble", settings.value("notifications/showBubble", true).toBool()},
+            {"playSound", settings.value("notifications/sound", false).toBool()},
+            {"watchDesktopApps", settings.value("notifications/watchDesktopApps", true).toBool()},
+            {"keepTracking", settings.value("notifications/keepTracking", true).toBool()},
+        };
+    }
+    QVariantList activitySessions() const { return activityList; }
+    int activityUnread() const { return activityUnreadCount; }
+    bool activityMuted() const { return activityMutedValue; }
+
+    Q_INVOKABLE void refreshHooks()
+    {
+        hookStatuses.clear();
+        for (const auto &status : Hooks::statuses())
+            hookStatuses.append(status.toVariant());
+        defaultAgent = Hooks::omarchyDefaultAgent();
+        emit hooksChanged();
+    }
+
+    Q_INVOKABLE void connectAgent(const QString &agentId)
+    {
+        QString error;
+        if (!Hooks::install(agentId, &error)) {
+            setStatus(error.isEmpty() ? tr("Could not connect %1.").arg(agentId) : error);
+            return;
+        }
+        ensureDaemon();
+        setStatus(tr("Connected %1 notifications.").arg(Hooks::agentLabel(agentId)));
+        refreshHooks();
+    }
+
+    Q_INVOKABLE void disconnectAgent(const QString &agentId)
+    {
+        QString error;
+        if (!Hooks::uninstall(agentId, &error)) {
+            setStatus(error.isEmpty() ? tr("Could not disconnect %1.").arg(agentId) : error);
+            return;
+        }
+        setStatus(tr("Disconnected %1 notifications.").arg(Hooks::agentLabel(agentId)));
+        refreshHooks();
+    }
+
+    Q_INVOKABLE void setNotificationSetting(const QString &key, const QVariant &value)
+    {
+        static const QSet<QString> keys{
+            "mode", "notifyWaiting", "notifyReady", "notifyBlocked", "showBubble",
+            "playSound", "watchDesktopApps", "keepTracking",
+        };
+        if (!keys.contains(key))
+            return;
+        const auto stored = key == "playSound" ? "sound" : key;
+        if (key == "mode")
+            settings.setValue("notifications/mode", qBound(0, value.toInt(), 2));
+        else
+            settings.setValue("notifications/" + stored, value.toBool());
+        settings.sync();
+        emit notificationSettingsChanged();
+        sendDaemon({{"reloadSettings", true}});
+        if (key == "keepTracking")
+            messageOverlay(QJsonDocument(QJsonObject{{"tracking", value.toBool()}})
+                               .toJson(QJsonDocument::Compact));
+    }
+
+    Q_INVOKABLE void focusActivity(const QString &id)
+    {
+        if (!id.isEmpty())
+            sendDaemon({{"focus", id}, {"markRead", id}});
+    }
+
+    Q_INVOKABLE void dismissActivity(const QString &id)
+    {
+        if (!id.isEmpty())
+            sendDaemon({{"dismiss", id}});
+    }
+
+    Q_INVOKABLE void clearReadActivity()
+    {
+        sendDaemon({{"clearRead", true}});
+    }
+
+    Q_INVOKABLE void toggleActivityMute()
+    {
+        sendDaemon({{"mute", !activityMutedValue}});
+    }
+
 
     Q_INVOKABLE void refreshAgents()
     {
@@ -962,6 +1447,7 @@ public:
     {
         try {
             if (showOverlay(selected)) {
+                messageOverlay("{\"show\":true}");
                 setStatus(tr("Desktop pet started."));
             } else {
                 setStatus(tr("Could not start the desktop pet."));
@@ -973,8 +1459,9 @@ public:
 
     Q_INVOKABLE void hidePet()
     {
-        const bool stopped = messageOverlay("{\"stop\":true}");
-        setStatus(stopped ? tr("Desktop pet stopped.") : tr("The desktop pet is already hidden."));
+        const bool stopped = messageOverlay("{\"hide\":true}");
+        setStatus(stopped ? tr("Desktop pet hidden. Notifications keep running.")
+                          : tr("The desktop pet is already hidden."));
     }
 
     Q_INVOKABLE void generate(const QString &agent, const QString &idea,
@@ -1114,6 +1601,9 @@ signals:
     void referenceImageChanged();
     void referenceImageErrorChanged();
     void importSelectionFinished(bool imported);
+    void hooksChanged();
+    void notificationSettingsChanged();
+    void activityChanged();
 
 private:
     QHash<QString, QString> savedAgentModels() const
@@ -1159,6 +1649,7 @@ private:
     {
         selected = path;
         settings.setValue("active", selected);
+        settings.sync();
         emit activeChanged();
         messageOverlay(overlayMessage(path));
     }
@@ -1279,6 +1770,20 @@ private:
         emit referenceImageErrorChanged();
     }
 
+    void pollActivity()
+    {
+        ActivityStore store;
+        store.load();
+        const auto next = store.activityJson();
+        if (next == activitySnapshot)
+            return;
+        activitySnapshot = next;
+        activityList = next.value("sessions").toArray().toVariantList();
+        activityUnreadCount = next.value("unreadCount").toInt();
+        activityMutedValue = next.value("muted").toBool();
+        emit activityChanged();
+    }
+
     void readTheme()
     {
         QFile colors(QDir::homePath() + "/.local/state/omarchy/current/theme/colors.toml");
@@ -1298,6 +1803,13 @@ private:
     }
 
     QVariantList entries;
+    QVariantList hookStatuses;
+    QVariantList activityList;
+    QString defaultAgent;
+    int activityUnreadCount = 0;
+    bool activityMutedValue = false;
+    QJsonObject activitySnapshot;
+    QTimer activityTimer;
     QList<GenerationAgent> availableAgents;
     QString selected;
     QString notice;
@@ -1362,14 +1874,16 @@ static int overlay(QGuiApplication &app, const QString &path)
         return 0;
 
     Pet::load(path);
-    QLockFile lock(endpoint() + ".lock");
+    QLockFile lock(overlayEndpoint() + ".lock");
     if (!lock.tryLock(1000))
         return messageOverlay(overlayMessage(path)) ? 0 : 1;
-    QLocalServer::removeServer(endpoint());
+    QLocalServer::removeServer(overlayEndpoint());
     QLocalServer server;
     server.setSocketOptions(QLocalServer::UserAccessOption);
-    if (!server.listen(endpoint()))
+    if (!server.listen(overlayEndpoint()))
         return messageOverlay(overlayMessage(path)) ? 0 : 1;
+
+    ensureDaemon();
 
     QQuickWindow window;
     window.setColor(Qt::transparent);
@@ -1384,12 +1898,31 @@ static int overlay(QGuiApplication &app, const QString &path)
         layer->setKeyboardInteractivity(LayerWindow::KeyboardInteractivityNone);
         layer->setWantsToBeOnActiveScreen(true);
     }
+
     Sprite sprite(window.contentItem());
     sprite.setAcceptHoverEvents(true);
     sprite.setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
     sprite.setBundle(path);
-    AgentActivity activity(sprite);
-    QObject::connect(&sprite, &Sprite::hideRequested, &app, &QCoreApplication::quit);
+
+    TrayController tray;
+    QQuickView trayView;
+    trayView.setColor(Qt::transparent);
+    trayView.setResizeMode(QQuickView::SizeRootObjectToView);
+    trayView.setFlags(Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint
+                      | Qt::WindowDoesNotAcceptFocus);
+    trayView.rootContext()->setContextProperty("tray", &tray);
+    trayView.setSource(QUrl("qrc:/Tray.qml"));
+    LayerWindow *trayLayer = nullptr;
+    if (trayView.rootObject() && QGuiApplication::platformName().startsWith("wayland")) {
+        trayLayer = LayerWindow::get(&trayView);
+        trayLayer->setScope("omarchy-pet-studio-tray");
+        trayLayer->setLayer(LayerWindow::LayerOverlay);
+        trayLayer->setExclusiveZone(-1);
+        trayLayer->setKeyboardInteractivity(LayerWindow::KeyboardInteractivityNone);
+        trayLayer->setWantsToBeOnActiveScreen(true);
+        trayLayer->setAnchors({LayerWindow::AnchorTop, LayerWindow::AnchorLeft});
+    }
+
     QPoint topLeft;
     const auto screenArea = [&] {
         const auto *screen = window.screen();
@@ -1406,6 +1939,23 @@ static int overlay(QGuiApplication &app, const QString &path)
             layer->setMargins({topLeft.x(), topLeft.y(), 0, 0});
         else
             window.setPosition(screenArea().topLeft() + topLeft);
+    };
+    const auto updateTrayGeometry = [&] {
+        const int width = 344;
+        const auto area = screenArea();
+        const int height = tray.trayOpen() ? qMin(424, qMax(220, area.height() - 24)) : 104;
+        trayView.resize(width, height);
+        int x = topLeft.x() + window.width() + 14;
+        if (x + width > area.width() - 8)
+            x = topLeft.x() - width - 14;
+        x = qBound(8, x, qMax(8, area.width() - width - 8));
+        int y = qBound(8, topLeft.y() + 4, qMax(8, area.height() - height - 8));
+        if (trayLayer) {
+            trayLayer->setDesiredSize(QSize(width, height));
+            trayLayer->setMargins({x, y, 0, 0});
+        } else {
+            trayView.setPosition(area.topLeft() + QPoint(x, y));
+        }
     };
     const auto applyPreferences = [&] {
         QSettings settings;
@@ -1427,6 +1977,7 @@ static int overlay(QGuiApplication &app, const QString &path)
             const bool bottom = preferences.corner >= 2;
             movePet({right ? limit.x() - 24 : 24, bottom ? limit.y() - 24 : 24});
         }
+        updateTrayGeometry();
     };
     if (layer)
         layer->setAnchors({LayerWindow::AnchorTop, LayerWindow::AnchorLeft});
@@ -1443,6 +1994,7 @@ static int overlay(QGuiApplication &app, const QString &path)
             if (sprite.animation() != motion)
                 sprite.setAnimation(motion);
         }
+        updateTrayGeometry();
     });
     QObject::connect(&sprite, &Sprite::dragFinished, &window, [&] {
         const auto limit = travel();
@@ -1451,7 +2003,80 @@ static int overlay(QGuiApplication &app, const QString &path)
                                                       topLeft.y() / double(qMax(1, limit.y()))));
         settings.sync();
     });
+
+    QString previousAggregate = "idle";
+    const auto applyActivity = [&](const QJsonObject &activity) {
+        tray.apply(activity);
+        const auto aggregate = activity.value("aggregate").toString("idle");
+        QString resting;
+        if (aggregate == "waiting" || aggregate == "review" || aggregate == "running")
+            resting = aggregate;
+        sprite.setRestingAnimation(resting, resting == "waiting");
+        if (aggregate == "ready" && previousAggregate != "ready")
+            sprite.react(QStringLiteral("jumping"));
+        else if (aggregate == "blocked" && previousAggregate != "blocked")
+            sprite.react(QStringLiteral("failed"));
+        previousAggregate = aggregate;
+        const int unread = activity.value("unreadCount").toInt();
+        sprite.setBadgeCount(unread);
+        sprite.setBadgeColor(tray.colorFor(aggregate));
+        sprite.setBadgeVisible(unread > 0 || aggregate == "running" || aggregate == "review");
+    };
+
+    QObject::connect(&sprite, &Sprite::hideRequested, &window, [&] {
+        const bool keep = QSettings().value("notifications/keepTracking", true).toBool();
+        if (!keep) {
+            app.quit();
+            return;
+        }
+        window.hide();
+        trayView.hide();
+    });
+    QObject::connect(&sprite, &Sprite::trayRequested, &window, [&] {
+        tray.toggleTray();
+        updateTrayGeometry();
+    });
+    QObject::connect(&tray, &TrayController::visibleChanged, &window, [&] {
+        if (tray.visible()) {
+            updateTrayGeometry();
+            trayView.show();
+        } else {
+            trayView.hide();
+        }
+    });
+    QObject::connect(&tray, &TrayController::sessionsChanged, &window, updateTrayGeometry);
+    QObject::connect(&tray, &TrayController::trayOpenChanged, &window, updateTrayGeometry);
+    QObject::connect(&tray, &TrayController::accentChanged, &window, [&] {
+        trayView.requestUpdate();
+    });
+
+    QLocalSocket daemonSocket;
+    daemonSocket.connectToServer(endpoint());
+    if (daemonSocket.state() == QLocalSocket::ConnectedState || daemonSocket.waitForConnected(400)) {
+        daemonSocket.write("{\"subscribe\":true}\n");
+        QObject::connect(&daemonSocket, &QLocalSocket::readyRead, &window, [&] {
+            while (daemonSocket.canReadLine()) {
+                const auto event = QJsonDocument::fromJson(daemonSocket.readLine()).object();
+                if (event.value("shutdown").toBool()) {
+                    app.quit();
+                    return;
+                }
+                const auto activity = event.value("activity").toObject();
+                if (!activity.isEmpty())
+                    applyActivity(activity);
+            }
+        });
+        QObject::connect(&daemonSocket, &QLocalSocket::disconnected, &app, &QCoreApplication::quit);
+    } else {
+        ActivityStore store;
+        store.load();
+        applyActivity(store.activityJson());
+    }
+
     applyPreferences();
+    window.show();
+    trayView.hide();
+
     QObject::connect(&server, &QLocalServer::newConnection, &window, [&] {
         auto *socket = server.nextPendingConnection();
         socket->setReadBufferSize(16384);
@@ -1464,15 +2089,28 @@ static int overlay(QGuiApplication &app, const QString &path)
                 app.quit();
                 return;
             }
-            if (request.value("queryActivity").toBool()) {
-                socket->write(QJsonDocument(QJsonObject{{"state", activity.state()}, {"animation", sprite.animation()}})
+            if (request.value("hide").toBool()) {
+                window.hide();
+                trayView.hide();
+                return;
+            }
+            if (request.value("show").toBool() || request.value("toggle").toBool()) {
+                const bool visible = window.isVisible();
+                if (request.value("toggle").toBool() && visible) {
+                    window.hide();
+                    trayView.hide();
+                } else {
+                    window.show();
+                    applyPreferences();
+                }
+                return;
+            }
+            if (request.value("queryVisible").toBool()) {
+                socket->write(QJsonDocument(QJsonObject{{"visible", window.isVisible()}})
                                   .toJson(QJsonDocument::Compact) + '\n');
                 socket->flush();
                 return;
             }
-            if (request.contains("activity"))
-                activity.accept(request.value("session").toString(), request.value("activity").toString(),
-                                request.value("turn").toString());
             if (request.value("preferences").toBool())
                 applyPreferences();
             if (request.contains("bundle")) {
@@ -1488,11 +2126,16 @@ static int overlay(QGuiApplication &app, const QString &path)
                 sprite.setRestingAnimation(request.value("animation").toString(), true);
             if (request.value("wave").toBool())
                 sprite.wave();
+            if (request.value("tray").toBool()) {
+                tray.openTray();
+                updateTrayGeometry();
+                trayView.show();
+            }
         };
         QObject::connect(socket, &QLocalSocket::readyRead, &window, read);
         read();
     });
-    window.show();
+
     return app.exec();
 }
 
@@ -1515,8 +2158,10 @@ int main(int argc, char **argv)
     app.setWindowIcon(QIcon(":/icon.png"));
     const auto args = app.arguments();
     try {
-        if (command == "codex-hook" && args.size() == 2) {
-            codexHook();
+        if (command == "daemon" && args.size() == 2)
+            return runDaemon();
+        if ((command == "hook" && args.size() == 3) || (command == "codex-hook" && args.size() == 2)) {
+            runHook(command == "codex-hook" ? QStringLiteral("codex") : args[2]);
             return 0;
         }
         if (command == "activity" && args.size() == 2) {
@@ -1526,22 +2171,119 @@ int main(int argc, char **argv)
             puts(QJsonDocument(status).toJson(QJsonDocument::Compact).constData());
             return 0;
         }
-        if (command == "activity" && args.size() == 4) {
-            static const QStringList events{"working", "waiting", "review", "complete", "failed", "clear"};
+        if (command == "activity" && (args.size() == 4 || args.size() == 5)) {
+            static const QStringList events{"working", "waiting", "review", "complete", "failed",
+                                            "clear", "ready", "blocked", "running"};
             if (!events.contains(args[3]) || args[2].isEmpty() || args[2].size() > 240)
                 return 1;
-            sendActivity("manual:" + args[2], args[3]);
-            return 0;
+            QJsonObject event{
+                {"session", "manual:" + args[2]}, {"activity", args[3]},
+                {"agent", "manual"}, {"label", "Manual"}, {"project", QDir::current().dirName()},
+            };
+            if (args.size() == 5)
+                event["detail"] = args[4];
+            return postActivity(event) ? 0 : 1;
+        }
+        if (command == "hooks" && args.size() >= 3) {
+            if (args[2] == "status") {
+                const auto statuses = Hooks::statuses();
+                if (args.size() == 4 && args[3] == "--json") {
+                    QJsonArray array;
+                    for (const auto &status : statuses)
+                        array.append(QJsonObject::fromVariantMap(status.toVariant()));
+                    puts(QJsonDocument(array).toJson(QJsonDocument::Compact).constData());
+                } else {
+                    const auto defaultAgent = Hooks::omarchyDefaultAgent();
+                    printf("omarchy-default\t%s\t%s\n", defaultAgent.toUtf8().constData(),
+                           Hooks::agentLabel(defaultAgent).toUtf8().constData());
+                    for (const auto &status : statuses)
+                        printf("%s\t%s\t%s\n", status.id.toUtf8().constData(),
+                               status.installed ? "connected" : status.detected ? "detected" : "missing",
+                               status.label.toUtf8().constData());
+                }
+                return 0;
+            }
+            if (args[2] == "install") {
+                QStringList targets;
+                if (args.size() == 3) {
+                    const auto defaultAgent = Hooks::omarchyDefaultAgent();
+                    if (!defaultAgent.isEmpty())
+                        targets.append(defaultAgent);
+                } else if (args[3] == "--all") {
+                    for (const auto &status : Hooks::statuses())
+                        if (status.detected && status.installable)
+                            targets.append(status.id);
+                } else {
+                    targets = args.mid(3);
+                }
+                if (targets.isEmpty()) {
+                    fprintf(stderr, "No Omarchy default agent is set. Pass an agent id or --all.\n");
+                    return 1;
+                }
+                bool ok = true;
+                for (const auto &agent : targets) {
+                    QString error;
+                    if (!Hooks::install(agent, &error)) {
+                        fprintf(stderr, "%s: %s\n", qPrintable(agent),
+                                qPrintable(error.isEmpty() ? QStringLiteral("install failed") : error));
+                        ok = false;
+                    } else {
+                        printf("Connected %s activity hooks.\n", qPrintable(Hooks::agentLabel(agent)));
+                    }
+                }
+                ensureDaemon();
+                return ok ? 0 : 1;
+            }
+            if (args[2] == "uninstall" && args.size() == 4) {
+                QString error;
+                if (!Hooks::uninstall(args[3], &error)) {
+                    fprintf(stderr, "%s\n", qPrintable(error));
+                    return 1;
+                }
+                printf("Disconnected %s activity hooks.\n", qPrintable(Hooks::agentLabel(args[3])));
+                return 0;
+            }
         }
         if (command == "overlay" && args.size() == 3)
             return overlay(app, args[2]);
-        if ((command == "show" || command == "toggle") && args.size() == 2) {
-            if (command == "toggle" && messageOverlay("{\"stop\":true}"))
-                return 0;
-            const auto path = QSettings().value("active").toString();
-            if (showOverlay(path))
-                return 0;
-            fprintf(stderr, "Could not start the desktop pet.\n");
+        if ((command == "show" || command == "hide" || command == "toggle") && args.size() == 2) {
+            const bool running = overlayRunning();
+            if (!running) {
+                if (command == "hide")
+                    return 0;
+                const auto path = QSettings().value("active").toString();
+                if (showOverlay(path))
+                    return 0;
+                fprintf(stderr, "Could not start the desktop pet.\n");
+                return 1;
+            }
+            if (command == "show") {
+                const auto path = QSettings().value("active").toString();
+                if (!path.isEmpty())
+                    messageOverlay(overlayMessage(path));
+            }
+            const QJsonObject message{{QString::fromUtf8(command), true}};
+            return messageOverlay(QJsonDocument(message).toJson(QJsonDocument::Compact)) ? 0 : 1;
+        }
+        if (command == "stop") {
+            sendDaemon({{"stop", true}});
+            messageOverlay("{\"stop\":true}");
+            return 0;
+        }
+        if (command == "focus" && args.size() == 3) {
+            return sendDaemon({{"focus", args[2]}, {"markRead", args[2]}}) ? 0 : 1;
+        }
+        if (command == "dismiss" && args.size() == 3)
+            return sendDaemon({{"dismiss", args[2]}}) ? 0 : 1;
+        if (command == "mark-read" && args.size() == 3)
+            return sendDaemon({{"markRead", args[2]}}) ? 0 : 1;
+        if (command == "clear-read" && args.size() == 2)
+            return sendDaemon({{"clearRead", true}}) ? 0 : 1;
+        if (command == "mute" && args.size() == 3) {
+            if (args[2] == "toggle")
+                return sendDaemon({{"toggleMute", true}}) ? 0 : 1;
+            if (args[2] == "on" || args[2] == "off")
+                return sendDaemon({{"mute", args[2] == "on"}}) ? 0 : 1;
             return 1;
         }
         if (command == "remove" && args.size() == 3) {
@@ -1559,7 +2301,7 @@ int main(int argc, char **argv)
                 puts(result.value("path").toString(pet.name).toUtf8().constData());
             return 0;
         }
-        if (command == "stop" || command == "wave" || (command == "state" && args.size() == 3)) {
+        if (command == "wave" || (command == "state" && args.size() == 3)) {
             const auto message = command == "state" ? QJsonObject{{"animation", args[2]}} :
                                                       QJsonObject{{QString::fromUtf8(command), true}};
             if (messageOverlay(QJsonDocument(message).toJson(QJsonDocument::Compact)))
@@ -1673,7 +2415,157 @@ int main(int argc, char **argv)
             engine.load(QUrl("qrc:/Main.qml"));
             return engine.rootObjects().isEmpty() ? 1 : app.exec();
         }
-        puts("Usage: omarchy-pet-studio [open [--preferences] | check PATH [--json] | import PATH [--json] | remove PATH | agents [--json] | generate AGENT [BRIEF] [--model MODEL] [--reference PATH] [--json] | show | toggle | overlay PATH | stop | wave | state NAME | activity [SESSION EVENT]]");
+        if (command == "screenshot-studio" && args.size() == 3) {
+            QQuickStyle::setStyle("Material");
+            qmlRegisterType<Sprite>("PetStudio", 1, 0, "PetSprite");
+            Studio studio;
+            QQmlApplicationEngine engine;
+            engine.rootContext()->setContextProperty("studio", &studio);
+            engine.setInitialProperties({{"showPreferencesOnOpen", true}});
+            engine.load(QUrl("qrc:/Main.qml"));
+            if (engine.rootObjects().isEmpty())
+                return 1;
+            auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+            if (!window)
+                return 1;
+            window->resize(1100, 830);
+            QTimer::singleShot(1400, &engine, [&, window] {
+                const auto image = window->grabWindow();
+                if (!image.isNull() && image.save(args[2]))
+                    puts(args[2].toUtf8().constData());
+                QCoreApplication::quit();
+            });
+            return app.exec();
+        }
+        if (command == "screenshot-pet" && args.size() == 3) {
+            auto bundle = QSettings().value("active").toString();
+            if (bundle.isEmpty() || !QFileInfo::exists(bundle)) {
+                const QDir library(Pet::library());
+                for (const auto &entry : library.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+                    const auto candidate = QDir(entry.absoluteFilePath()).filePath("pet.json");
+                    if (QFileInfo::exists(candidate)) {
+                        bundle = entry.absoluteFilePath();
+                        break;
+                    }
+                }
+            }
+            if (bundle.isEmpty())
+                return 1;
+            Pet::load(bundle);
+            QQuickWindow petWindow;
+            petWindow.setColor(Qt::transparent);
+            petWindow.resize(232, 252);
+            Sprite petSprite(petWindow.contentItem());
+            petSprite.setSize(QSizeF(232, 252));
+            petSprite.setBundle(bundle);
+            petSprite.setRestingAnimation(QStringLiteral("waiting"), true);
+            petSprite.setBadgeCount(3);
+            petSprite.setBadgeColor(QStringLiteral("#f59e0b"));
+            petSprite.setBadgeVisible(true);
+            petWindow.show();
+
+            TrayController bubbleTray;
+            const auto session = [](const QString &id, const QString &label, const QString &project,
+                                    const QString &detail, const QString &state, const QString &status) {
+                return QJsonObject{{"id", id}, {"label", label}, {"agent", id}, {"project", project},
+                                   {"detail", detail}, {"state", state}, {"status", status},
+                                   {"age", "now"}, {"unread", true}, {"external", false}};
+            };
+            const QJsonObject first{{"sessions", QJsonArray{
+                                        session("codex:demo", "Codex", "pet-studio",
+                                                "Waiting for approval", "waiting", "Needs input")}},
+                                    {"unreadCount", 1}, {"muted", false}};
+            const QJsonObject second{{"sessions", QJsonArray{
+                                         session("claude:demo", "Claude Code", "api-server",
+                                                 "Refactor auth middleware", "ready", "Ready"),
+                                         session("codex:demo", "Codex", "pet-studio",
+                                                 "Waiting for approval", "waiting", "Needs input")}},
+                                     {"unreadCount", 2}, {"muted", false}};
+            bubbleTray.apply(first);
+            bubbleTray.apply(second);
+            QQuickView bubbleView;
+            bubbleView.setColor(Qt::transparent);
+            bubbleView.setResizeMode(QQuickView::SizeRootObjectToView);
+            bubbleView.rootContext()->setContextProperty("tray", &bubbleTray);
+            bubbleView.setSource(QUrl("qrc:/Tray.qml"));
+            if (!bubbleView.rootObject())
+                return 1;
+            bubbleView.resize(344, 104);
+            bubbleView.show();
+
+            QTimer::singleShot(900, &petWindow, [&] {
+                const auto petImage = petWindow.grabWindow();
+                const auto bubbleImage = bubbleView.grabWindow();
+                QImage canvas(920, 520, QImage::Format_ARGB32_Premultiplied);
+                QPainter painter(&canvas);
+                QLinearGradient background(0, 0, 0, canvas.height());
+                background.setColorAt(0, QColor("#111713"));
+                background.setColorAt(1, QColor("#1c2a22"));
+                painter.fillRect(canvas.rect(), background);
+                painter.setPen(QPen(QColor(255, 255, 255, 18), 1));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRoundedRect(QRectF(28, 28, canvas.width() - 56, canvas.height() - 56), 24, 24);
+                painter.drawImage(QPointF(78, 150), petImage);
+                painter.drawImage(QPointF(360, 150), bubbleImage);
+                painter.setPen(QColor("#edf1ec"));
+                QFont title = painter.font();
+                title.setPixelSize(20);
+                title.setBold(true);
+                painter.setFont(title);
+                painter.drawText(QPointF(78, 92), QStringLiteral("Agent status on the desktop pet"));
+                QFont body = painter.font();
+                body.setPixelSize(12);
+                body.setBold(false);
+                painter.setFont(body);
+                painter.setPen(QColor("#adb9b0"));
+                painter.drawText(QPointF(78, 116), QStringLiteral("Badge count, amber needs-input state, and a transient bubble."));
+                painter.end();
+                if (canvas.save(args[2]))
+                    puts(args[2].toUtf8().constData());
+                QCoreApplication::quit();
+            });
+            return app.exec();
+        }
+        if (command == "screenshot-tray" && args.size() == 3) {
+            QQuickStyle::setStyle("Material");
+            const auto make = [](const QString &id, const QString &label, const QString &project,
+                                 const QString &detail, const QString &state, const QString &status,
+                                 const QString &age, bool unread) {
+                return QJsonObject{{"id", id}, {"label", label}, {"agent", id}, {"project", project},
+                                   {"detail", detail}, {"state", state}, {"status", status},
+                                   {"age", age}, {"unread", unread}, {"external", false}};
+            };
+            const QJsonArray sessions{
+                make("codex:demo", "Codex", "pet-studio", "Waiting for approval to run tests",
+                     "waiting", "Needs input", "12s", true),
+                make("opencode:demo", "OpenCode", "landing-page", "Build failed — missing asset",
+                     "blocked", "Blocked", "2m", true),
+                make("claude:demo", "Claude Code", "api-server", "Refactor auth middleware",
+                     "ready", "Ready", "4m", true),
+                make("t3:demo", "T3 Code", "omarchy-pet-studio", "Agent is writing code",
+                     "running", "Running", "8m", false),
+            };
+            TrayController tray;
+            tray.openTray();
+            tray.apply({{"sessions", sessions}, {"unreadCount", 3}, {"muted", false}});
+            QQuickView view;
+            view.setColor(Qt::transparent);
+            view.setResizeMode(QQuickView::SizeRootObjectToView);
+            view.rootContext()->setContextProperty("tray", &tray);
+            view.setSource(QUrl("qrc:/Tray.qml"));
+            if (!view.rootObject())
+                return 1;
+            view.resize(344, 360);
+            view.show();
+            QTimer::singleShot(900, &view, [&] {
+                const auto image = view.grabWindow();
+                if (!image.isNull() && image.save(args[2]))
+                    puts(args[2].toUtf8().constData());
+                QCoreApplication::quit();
+            });
+            return app.exec();
+        }
+        puts("Usage: omarchy-pet-studio [open [--preferences] | check PATH [--json] | import PATH [--json] | remove PATH | agents [--json] | generate AGENT [BRIEF] [--model MODEL] [--reference PATH] [--json] | hooks status [--json] | hooks install [AGENT|--all] | hooks uninstall AGENT | show | hide | toggle | overlay PATH | stop | wave | state NAME | activity [SESSION EVENT [DETAIL]] | focus ID | dismiss ID | mark-read ID | clear-read | mute on|off|toggle]");
         return command == "--help" ? 0 : 1;
     } catch (const std::exception &error) {
         fprintf(stderr, "%s\n", error.what());
