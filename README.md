@@ -4,7 +4,7 @@
 
 A Qt Quick app for importing, making, and showing animated desktop pets on Omarchy. The pet lives on a Hyprland layer above other windows and stays up after you close the studio. Click the pet to wave, or drag it around the screen to move it. Imported sheets with look directions react to the pointer while it hovers over the pet.
 
-![Omarchy Pet Studio dashboard with the pet library and animation preview](preview.png)
+[![Sprout, the green frog desktop pet, beside the Pet Studio activity tray](preview.png)](https://plugins.omarchy.org/plugin.html?id=io.github.vuhungthang.pet-studio)
 
 ## Build and install
 
@@ -56,12 +56,12 @@ Run `bin/test` after building. The test suite also uses Python, Node.js, and `jq
 
 ## Desktop pet preferences
 
-Open preferences from the **Preferences** header button, with **Ctrl+,**, or by running `omarchy-pet-studio open --preferences`.
+Open preferences from the **Preferences** header button, with **Ctrl+,**, or by running `omarchy-pet-studio open --preferences`. The overview shows your current settings. Open a category to make changes, then select **All preferences** to return to the overview. Changes save as you make them.
 
-- **Pet size** adjusts the live overlay from 72 to 240 px wide. **Reset** appears beside the pixel readout whenever the size differs from 144 px and restores the default.
-- **Screen position** lets you drag your pet anywhere on its current display. Choose a corner and click **Move to corner** to snap it back to a preset. The studio remembers the dropped position across restarts.
-- **Reduce pet motion** displays a still frame. Right-click the desktop pet to hide it.
-- **Generation models** lets you pick or enter a preferred model side-by-side per detected agent (such as `openai/gpt-6.2-sol` for OpenCode or `gpt-6.2-sol` for Codex), with **Reset** to clear back to the agent’s default. Changes stay in sync with the **Generate a pet** dialog.
+- [**Pet appearance**](docs/screenshots/pet-appearance.png) controls pet size, screen position, and reduced motion. **Reset** restores the default size of 144 px. Choose a screen corner and select **Move**, or drag the pet to a custom position. Right-click the desktop pet to hide it.
+- [**Notifications**](docs/screenshots/agent-notifications.png) controls when desktop notifications appear, which events trigger them, the pet badge and bubble, sound, and tracking while the pet is hidden.
+- [**Agent connections**](docs/screenshots/agent-connections.png) shows the Omarchy default agent, lets you connect supported CLI agents, and controls desktop-app watching for apps like T3 Code.
+- [**Generation models**](docs/screenshots/generation-models.png) lets you choose or enter a model per supported agent. **Reset** restores the agent’s default. Changes stay in sync with the **Generate a pet** dialog.
 - To use a global keybinding, bind `omarchy-pet-studio toggle` in Hyprland. The plugin does not assign a key combination.
 
 [![Desktop pet preferences overview with four settings categories](docs/screenshots/preferences.png)](docs/screenshots/preferences.png)
@@ -108,7 +108,7 @@ For another headless CLI or an executable in a custom location, add an entry to 
 
 ## Agent activity
 
-After installing the studio, run `bin/install-agent-hooks` to register the user-level Codex hooks and the local OpenCode 2 plugin. Restart any open Codex session and use `/hooks` to review and trust the Pet Studio hooks. OpenCode discovers the local plugin from its configuration directory. Existing hooks are preserved.
+After installing the studio, open **Preferences → Agent connections** and select **Connect** beside the Omarchy default agent, or select **Connect all** to connect detected, supported CLI agents. The CLI equivalent is `omarchy-pet-studio hooks install --all`. Restart any open Codex session and use `/hooks` to review and trust the Pet Studio hooks. OpenCode discovers the local plugin from its configuration directory. Existing hooks are preserved.
 
 Keep your pet visible while you work. Codex reports submitted turns, approval requests, resumed tool work, completion, and interruptions. OpenCode reports execution start, permission and form requests, completion, errors, and interruptions. Waiting takes priority over other sessions. Completion and failure play once, then the pet returns to the state of any remaining work. Codex’s stop hook does not provide a failure outcome, so an empty stop clears the session. Events reach the pet over the local Unix socket and contain only a session identifier, an activity label and, for Codex, a turn identifier.
 
@@ -123,7 +123,7 @@ Pet Studio now tracks agent turns the way ChatGPT's desktop pet does. A small ba
 - **The pet shows the state**: a color-coded badge counts unread items (amber needs input, red blocked, green ready, accent running), a transient speech bubble names the agent and project, and clicking the badge opens the **Activity tray**. Rows jump to the agent's Hyprland window; `✕` dismisses one, **Clear read** removes finished items, and **Mute notifications** silences everything.
 - **Native Omarchy notifications** use `org.freedesktop.Notifications` with the `omarchy-sticky` hint for needs-input/ready/blocked cards, `replaces_id` updates per session, click-to-focus, focus suppression in **When unfocused** mode, and an optional `pw-play` sound. Dismissing or focusing a session closes its card.
 - **Desktop agent apps are read-only**: the service watches the existing `systemd-inhibit` entry for T3 Code's "Agents are working" lock and Omarchy's `~/.local/state/omarchy/notifications/{live,history}.json`. It does not modify T3 Code, Hermes, Orca, Cursor, or any other app.
-- **Preferences** also controls **When unfocused / Always / Off**, which states notify you, the pet badge and bubble, sound, the desktop-app watcher, and whether tracking continues while the pet is hidden. The bar widget shows a live status dot and an **Agent activity** list in its panel.
+- **Notifications** supports **Only when window is unfocused**, **Always**, and **Off**. The bar widget shows a live status dot and an **Agent activity** list in its panel.
 
 ![Notification settings in Desktop pet preferences](docs/screenshots/agent-notifications.png)
 
