@@ -9,6 +9,8 @@ class ActivityStore;
 class DesktopNotifier : public QObject {
     Q_OBJECT
 public:
+    static constexpr int toastDurationMs = 4000;
+
     explicit DesktopNotifier(ActivityStore *store, QObject *parent = nullptr);
 
     bool available() const;

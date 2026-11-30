@@ -507,19 +507,15 @@ class TrayController : public QObject {
     Q_PROPERTY(bool bubbleVisible READ bubbleVisible NOTIFY bubbleVisibleChanged)
     Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
     Q_PROPERTY(QString bubbleTitle READ bubbleTitle NOTIFY bubbleChanged)
-    Q_PROPERTY(QString bubbleAgent READ bubbleAgent NOTIFY bubbleChanged)
-    Q_PROPERTY(QString bubbleStatus READ bubbleStatus NOTIFY bubbleChanged)
-    Q_PROPERTY(QString bubbleState READ bubbleState NOTIFY bubbleChanged)
-    Q_PROPERTY(QString bubbleProject READ bubbleProject NOTIFY bubbleChanged)
-    Q_PROPERTY(QString bubbleDetail READ bubbleDetail NOTIFY bubbleChanged)
     Q_PROPERTY(QString bubbleColor READ bubbleColor NOTIFY bubbleChanged)
-    Q_PROPERTY(QString bubbleSessionId READ bubbleSessionId NOTIFY bubbleChanged)
     Q_PROPERTY(QString accent READ accent NOTIFY accentChanged)
 public:
+    static constexpr QSize toastSize{232, 40};
+
     explicit TrayController(QObject *parent = nullptr) : QObject(parent)
     {
         bubbleTimer.setSingleShot(true);
-        bubbleTimer.setInterval(6500);
+        bubbleTimer.setInterval(DesktopNotifier::toastDurationMs);
         connect(&bubbleTimer, &QTimer::timeout, this, &TrayController::dismissBubble);
     }
 
@@ -540,13 +536,7 @@ public:
     bool bubbleVisible() const { return bubbleShown; }
     bool visible() const { return open || bubbleShown; }
     QString bubbleTitle() const { return title; }
-    QString bubbleAgent() const { return bAgent; }
-    QString bubbleStatus() const { return bStatus; }
-    QString bubbleState() const { return bState; }
-    QString bubbleProject() const { return bProject; }
-    QString bubbleDetail() const { return detail; }
     QString bubbleColor() const { return bubbleTint; }
-    QString bubbleSessionId() const { return bSessionId; }
     QString accent() const { return themeAccent; }
 
     int preferredTrayHeight(int maxHeight = 424) const
@@ -579,7 +569,7 @@ public:
             if (!session.value("unread").toBool())
                 continue;
             unreadNow.insert(session.value("id").toString());
-            if (first.isEmpty())
+            if (first.isEmpty() && !previousUnread.contains(session.value("id").toString()))
                 first = session;
         }
         if (!hasApplied) {
@@ -587,23 +577,17 @@ public:
             previousUnread = unreadNow;
             return;
         }
-        const bool untouched = first.isEmpty() || previousUnread.contains(first.value("id").toString());
         previousUnread = unreadNow;
-        if (untouched || open || !QSettings().value("notifications/showBubble", true).toBool())
+        if (bubbleShown && !unreadNow.contains(bSessionId))
+            dismissBubble();
+        if (first.isEmpty() || open || !QSettings().value("notifications/showBubble", true).toBool())
             return;
         const auto state = first.value("state").toString();
         auto label = first.value("label").toString();
         if (label.isEmpty())
             label = first.value("agent").toString();
         bSessionId = first.value("id").toString();
-        bAgent = label;
-        bStatus = first.value("status").toString();
-        bState = state;
-        bProject = first.value("project").toString();
-        title = QStringLiteral("%1 · %2").arg(label, bStatus);
-        detail = first.value("detail").toString();
-        if (detail.isEmpty())
-            detail = bProject;
+        title = QStringLiteral("%1 · %2").arg(label, first.value("status").toString());
         bubbleTint = colorFor(state);
         bubbleShown = true;
         bubbleTimer.start();
@@ -661,14 +645,6 @@ public:
         emit bubbleVisibleChanged();
         if (!open)
             emit visibleChanged();
-    }
-
-    Q_INVOKABLE void openBubbleTray()
-    {
-        bubbleTimer.stop();
-        bubbleShown = false;
-        emit bubbleVisibleChanged();
-        openTray();
     }
 
     Q_INVOKABLE void focusBubble()
@@ -740,12 +716,7 @@ private:
     bool hasApplied = false;
     QString themeAccent = QStringLiteral("#ffd60a");
     QString title;
-    QString bAgent;
-    QString bStatus;
-    QString bState;
-    QString bProject;
     QString bSessionId;
-    QString detail;
     QString bubbleTint = QStringLiteral("#f59e0b");
 };
 
@@ -2077,9 +2048,10 @@ static int overlay(QGuiApplication &app, const QString &path)
             window.setPosition(screenArea().topLeft() + topLeft);
     };
     const auto updateTrayGeometry = [&] {
-        const int width = 348;
+        const int width = tray.trayOpen() ? 348 : TrayController::toastSize.width();
         const auto area = screenArea();
-        const int height = tray.trayOpen() ? tray.preferredTrayHeight(area.height() - 24) : 96;
+        const int height = tray.trayOpen() ? tray.preferredTrayHeight(area.height() - 24)
+                                          : TrayController::toastSize.height();
         trayView.resize(width, height);
         int x = topLeft.x() + window.width() + 14;
         if (x + width > area.width() - 8)
@@ -2646,7 +2618,7 @@ int main(int argc, char **argv)
             bubbleView.setSource(QUrl("qrc:/Tray.qml"));
             if (!bubbleView.rootObject())
                 return 1;
-            bubbleView.resize(348, 96);
+            bubbleView.resize(TrayController::toastSize);
             bubbleView.show();
 
             QTimer::singleShot(900, &petWindow, [&] {

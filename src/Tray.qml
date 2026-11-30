@@ -5,6 +5,7 @@ Item {
     focus: tray ? tray.trayOpen : false
 
     readonly property color panel: "#1b221e"
+    readonly property color toastPanel: "#202923"
     readonly property color surface: "#232c27"
     readonly property color surfaceHover: "#2a352f"
     readonly property color line: "#333f38"
@@ -27,8 +28,8 @@ Item {
         id: card
         anchors.fill: parent
         anchors.margins: 2
-        radius: 15
-        color: root.panel
+        radius: tray && tray.trayOpen ? 15 : 9
+        color: tray && tray.trayOpen ? root.panel : root.toastPanel
         border.width: 1
         border.color: Qt.rgba(1, 1, 1, 0.10)
         clip: true
@@ -36,190 +37,51 @@ Item {
         Rectangle {
             anchors.fill: parent
             anchors.margins: 1
-            radius: 14
+            radius: card.radius - 1
             color: "transparent"
             border.width: 1
             border.color: Qt.rgba(0, 0, 0, 0.35)
         }
 
-        // Transient notification bubble
-        Item {
-            id: bubble
+        Rectangle {
+            id: toast
             anchors.fill: parent
+            anchors.margins: 1
+            radius: card.radius - 1
             visible: tray && !tray.trayOpen
+            color: toastArea.containsMouse ? Qt.lighter(root.toastPanel, 1.12) : "transparent"
 
             Rectangle {
-                anchors.fill: parent
-                anchors.margins: 1
-                radius: 14
-                color: bubbleArea.containsMouse ? Qt.rgba(1, 1, 1, 0.035) : "transparent"
+                id: statusDot
+                width: 7
+                height: 7
+                radius: width / 2
+                anchors.left: parent.left
+                anchors.leftMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                color: tray ? tray.bubbleColor : root.quiet
             }
 
-            Rectangle {
-                id: bubbleStripe
-                width: 3
-                radius: 2
-                anchors.left: parent.left
+            Text {
+                anchors.left: statusDot.right
                 anchors.leftMargin: 8
-                anchors.top: parent.top
-                anchors.topMargin: 12
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 12
-                color: tray ? tray.bubbleColor : "#f59e0b"
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: tray ? tray.bubbleTitle : ""
+                textFormat: Text.PlainText
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+                color: root.ink
+                elide: Text.ElideRight
             }
 
             MouseArea {
-                id: bubbleArea
+                id: toastArea
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: tray.focusBubble()
-            }
-
-            Item {
-                anchors.left: bubbleStripe.right
-                anchors.leftMargin: 11
-                anchors.right: parent.right
-                anchors.rightMargin: 12
-                anchors.top: parent.top
-                anchors.topMargin: 11
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 10
-
-                Item {
-                    id: bubbleTopRow
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    height: 22
-
-                    Row {
-                        anchors.left: parent.left
-                        anchors.right: bubbleClose.left
-                        anchors.rightMargin: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 7
-
-                        Text {
-                            id: bubbleAgentText
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: tray ? (tray.bubbleAgent || tray.bubbleTitle) : ""
-                            textFormat: Text.PlainText
-                            color: root.ink
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            width: Math.min(implicitWidth, Math.max(60, parent.width - bubblePill.width - 10))
-                            elide: Text.ElideRight
-                        }
-
-                        Rectangle {
-                            id: bubblePill
-                            visible: tray && tray.bubbleStatus.length > 0
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: bubblePillText.implicitWidth + 12
-                            height: 18
-                            radius: 9
-                            color: root.tint(tray ? tray.bubbleColor : "#f59e0b", 0.18)
-
-                            Text {
-                                id: bubblePillText
-                                anchors.centerIn: parent
-                                text: tray ? tray.bubbleStatus : ""
-                                textFormat: Text.PlainText
-                                color: tray ? tray.bubbleColor : "#f59e0b"
-                                font.pixelSize: 10
-                                font.weight: Font.DemiBold
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        id: bubbleClose
-                        width: 22
-                        height: 22
-                        radius: 6
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: bubbleCloseArea.containsMouse ? Qt.rgba(1, 1, 1, 0.10) : "transparent"
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "✕"
-                            color: bubbleCloseArea.containsMouse ? root.ink : root.muted
-                            font.pixelSize: 10
-                        }
-                        MouseArea {
-                            id: bubbleCloseArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: tray.dismissBubble()
-                        }
-                    }
-                }
-
-                Text {
-                    id: bubbleDetailText
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: bubbleTopRow.bottom
-                    anchors.topMargin: 4
-                    text: {
-                        if (!tray)
-                            return ""
-                        const p = tray.bubbleProject || ""
-                        const d = tray.bubbleDetail || ""
-                        if (p && d && d !== p)
-                            return p + " · " + d
-                        return d || p
-                    }
-                    textFormat: Text.PlainText
-                    color: root.quiet
-                    font.pixelSize: 12
-                    elide: Text.ElideRight
-                }
-
-                Item {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    height: 18
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Jump to window ↗")
-                        color: root.accent
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                    }
-
-                    Rectangle {
-                        visible: tray && tray.sessions.length > 1
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: viewAllLabel.implicitWidth + 10
-                        height: 18
-                        radius: 5
-                        color: viewAllArea.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
-
-                        Text {
-                            id: viewAllLabel
-                            anchors.centerIn: parent
-                            text: qsTr("View all (%1)").arg(tray ? tray.sessions.length : 0)
-                            color: viewAllArea.containsMouse ? root.ink : root.quiet
-                            font.pixelSize: 11
-                            font.weight: Font.Medium
-                        }
-                        MouseArea {
-                            id: viewAllArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: tray.openBubbleTray()
-                        }
-                    }
-                }
             }
         }
 

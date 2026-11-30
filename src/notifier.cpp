@@ -96,28 +96,13 @@ void DesktopNotifier::notifySession(const QVariantMap &session, const QString &k
     auto label = session.value("label").toString();
     if (label.isEmpty())
         label = session.value("agent").toString();
-    const auto project = session.value("project").toString();
-    const auto detail = session.value("detail").toString();
     const auto title = kind == "waiting" ? tr("%1 · Needs input").arg(label)
                      : kind == "blocked" ? tr("%1 · Blocked").arg(label)
                                          : tr("%1 · Ready").arg(label);
-    QString body;
-    if (!project.isEmpty() && !detail.isEmpty())
-        body = QStringLiteral("%1 — %2").arg(project, detail);
-    else if (!project.isEmpty())
-        body = project;
-    else if (!detail.isEmpty())
-        body = detail;
-    else
-        body = kind == "waiting" ? tr("Open the window to answer.")
-             : kind == "blocked" ? tr("The task did not finish.")
-                                 : tr("The task finished.");
-
     QVariantMap hints{
         {"desktop-entry", "omarchy-pet-studio"},
         {"category", "im.received"},
-        {"urgency", 1},
-        {"omarchy-sticky", true},
+        {"urgency", 0},
         {"sender-pid", static_cast<int>(QCoreApplication::applicationPid())},
     };
 
@@ -126,18 +111,19 @@ void DesktopNotifier::notifySession(const QVariantMap &session, const QString &k
     if (!interface.isValid())
         return;
     const uint replaces = notifications.value(id, 0);
-    const int timeout = kind == "ready" ? 8000 : 0;
     const auto message = interface.call(QStringLiteral("Notify"),
                                         QStringLiteral("Pet Studio"), replaces,
                                         QStringLiteral("omarchy-pet-studio"),
-                                        title, body,
+                                        title, QString(),
                                         QStringList{QStringLiteral("default"), QStringLiteral("Open")},
-                                        hints, timeout);
+                                        hints, toastDurationMs);
     if (message.type() != QDBusMessage::ReplyMessage || message.arguments().isEmpty())
         return;
     const uint notification = message.arguments().first().toUInt();
     if (notification == 0)
         return;
+    if (replaces != notification)
+        sessionsByNotification.remove(replaces);
     notifications.insert(id, notification);
     sessionsByNotification.insert(notification, id);
     if (QSettings().value("notifications/sound", false).toBool())
@@ -199,6 +185,7 @@ void DesktopNotifier::notificationClosed(uint notification, uint reason)
 {
     Q_UNUSED(reason)
     const auto sessionId = sessionsByNotification.take(notification);
-    if (!sessionId.isEmpty())
-        notifications.remove(sessionId);
+    if (sessionId.isEmpty())
+        return;
+    notifications.remove(sessionId);
 }

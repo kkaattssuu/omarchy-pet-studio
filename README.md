@@ -31,6 +31,16 @@ If you install only the bar widget via `omarchy plugin add https://github.com/vu
 
 The user install uses Bash and `jq` and needs no elevation. The optional Arch package installer uses `makepkg` and can request package manager privileges. The plugin runs in Quattro with user permissions and starts the companion app only when invoked. Model calls and tool permissions belong to the chosen agent CLI. The native import picker requires an XDG desktop portal FileChooser backend.
 
+To update an existing user-local install, run these commands from the checkout after updating it to the revision you want. Restarting both the pet and the activity service loads the new build. Your pet library, selected pet, preferences, and agent connections carry over.
+
+```sh
+bin/install-plugin
+omarchy-pet-studio stop
+omarchy-pet-studio show
+```
+
+If you prefer to keep the pet hidden, skip `show`. The next agent hook event can start the activity service again.
+
 The root `manifest.json`, `BarWidget.qml`, and `Panel.qml` follow the [Omarchy plugin development guide](https://plugins.omarchy.org/develop.html). The panel runs within Omarchy’s existing shell. The Qt companion handles the pet overlay, imports, and generation.
 
 ```sh
@@ -120,16 +130,16 @@ Pet Studio now tracks agent turns the way ChatGPT's desktop pet does. A small ba
 
 - **Omarchy-first setup** reads `~/.config/omarchy/defaults/agent` (with `local` mapped to Pi) and shows it in **Preferences → Agent connections**. **Connect** installs the hook for that agent in one click, with a timestamped backup of any files it changes.
 - **OpenCode, Codex, and Claude Code** hooks report turn start, approval/input requests, completion, errors, and interruptions. **Antigravity** and **Cursor Agent** are detected automatically through their desktop notifications. OpenCode uses the bundled local plugin; the Claude and Codex installers merge into their normal hook configuration and preserve existing hooks.
-- **The pet shows the state**: a color-coded badge counts unread items (amber needs input, red blocked, green ready, accent running), a transient speech bubble names the agent and project, and clicking the badge opens the **Activity tray**. Rows jump to the agent's Hyprland window; `✕` dismisses one, **Clear read** removes finished items, and **Mute notifications** silences everything.
-- **Native Omarchy notifications** use `org.freedesktop.Notifications` with the `omarchy-sticky` hint for needs-input/ready/blocked cards, `replaces_id` updates per session, click-to-focus, focus suppression in **When unfocused** mode, and an optional `pw-play` sound. Dismissing or focusing a session closes its card.
+- **The pet shows the state** with a color-coded unread badge and a one-line, four-second toast that matches the studio panel. Click the toast to jump to the agent, or click the badge to see unread sessions and their details in the **Activity tray**. The badge stays after the toast disappears. See the [live toast](docs/screenshots/short-toast-live/01-toast-visible.png) and the [badge after timeout](docs/screenshots/short-toast-live/03-toast-expired.png).
+- **Native Omarchy notifications** use the shell theme and request a four-second timeout for **Needs input**, **Ready**, and **Blocked**. Omarchy shows them for at least five seconds. Expiry leaves the session unread in the activity list. Notifications support click-to-focus, focus suppression in **Only when window is unfocused** mode, and optional sound.
 - **Desktop agent apps are read-only**: the service watches the existing `systemd-inhibit` entry for T3 Code's "Agents are working" lock and Omarchy's `~/.local/state/omarchy/notifications/{live,history}.json`. It does not modify T3 Code, Hermes, Orca, Cursor, or any other app.
 - **Notifications** supports **Only when window is unfocused**, **Always**, and **Off**. The bar widget shows a live status dot and an **Agent activity** list in its panel.
 
 ![Notification settings in Desktop pet preferences](docs/screenshots/agent-notifications.png)
 
-| Desktop pet badge and bubble | Activity tray |
+| Desktop pet badge and short toast | Activity tray |
 | --- | --- |
-| [![Desktop pet with an unread badge and a ready-to-review bubble](docs/screenshots/pet-notifications.png)](docs/screenshots/pet-notifications.png) | [![Agent activity tray with needs input, blocked, ready, and running rows](docs/screenshots/activity-tray.png)](docs/screenshots/activity-tray.png) |
+| [![Desktop pet with an unread badge and a one-line Ready toast](docs/screenshots/pet-notifications.png)](docs/screenshots/pet-notifications.png) | [![Agent activity tray with needs input, blocked, ready, and running rows](docs/screenshots/activity-tray.png)](docs/screenshots/activity-tray.png) |
 
 The activity service records only a session id, agent name, project folder basename, state, short status, and (when available) the window/PID used for click-to-focus. It does not collect prompts, transcripts, file contents, or command output. Run `bin/install-agent-hooks` to connect Codex, OpenCode, and Claude Code from the CLI, or use **Connect** in Preferences. The daemon starts automatically on the first hook event or when the pet is shown.
 
