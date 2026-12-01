@@ -18,6 +18,10 @@ Ui.Panel {
     readonly property var sessions: (activity.sessions || []).slice(0, 5)
     readonly property int unreadCount: Number(activity.unreadCount || 0)
     readonly property bool muted: activity.muted === true
+    readonly property bool systemDnd: activity.dnd === true
+    readonly property bool hasReadSessions: (activity.sessions || []).some(function(s) {
+        return !s.unread && (s.state === "ready" || s.state === "blocked" || s.state === "unknown")
+    })
     readonly property string topState: sessions.length > 0 ? String(sessions[0].state || "idle") : "idle"
 
     function open() {
@@ -42,6 +46,7 @@ Ui.Panel {
         if (state === "waiting") return "#f59e0b"
         if (state === "blocked") return "#ef4444"
         if (state === "ready") return "#22c55e"
+        if (state === "unknown") return "#94a3b8"
         if (state === "review" || state === "running") return root.bar ? root.bar.urgent : "#ffd60a"
         return root.barForeground
     }
@@ -128,7 +133,7 @@ Ui.Panel {
                     }
 
                     Rectangle {
-                        visible: root.sessions.length > 0
+                        visible: root.hasReadSessions
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         width: clearBtnText.implicitWidth + 10
@@ -216,21 +221,38 @@ Ui.Panel {
                                     anchors.top: parent.top
                                     height: 17
 
-                                    Text {
-                                        id: panelAge
+                                    Row {
+                                        id: panelRightMeta
                                         anchors.right: parent.right
                                         anchors.verticalCenter: parent.verticalCenter
-                                        textFormat: Text.PlainText
-                                        text: row.modelData.age || ""
-                                        color: root.barForeground
-                                        opacity: 0.45
-                                        font.family: Commons.Style.font.family
-                                        font.pixelSize: Commons.Style.font.caption
+                                        spacing: 5
+
+                                        Text {
+                                            visible: (row.modelData.workspace || "").length > 0
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
+                                            text: "WS " + (row.modelData.workspace || "")
+                                            color: root.barForeground
+                                            opacity: 0.55
+                                            font.family: Commons.Style.font.family
+                                            font.pixelSize: Commons.Style.font.caption
+                                        }
+
+                                        Text {
+                                            id: panelAge
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
+                                            text: row.modelData.age || ""
+                                            color: root.barForeground
+                                            opacity: 0.45
+                                            font.family: Commons.Style.font.family
+                                            font.pixelSize: Commons.Style.font.caption
+                                        }
                                     }
 
                                     Row {
                                         anchors.left: parent.left
-                                        anchors.right: panelAge.left
+                                        anchors.right: panelRightMeta.left
                                         anchors.rightMargin: 6
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: 6
@@ -275,10 +297,23 @@ Ui.Panel {
                                     }
 
                                     Text {
-                                        visible: (row.modelData.project || row.modelData.detail || "").length > 0
+                                        visible: (row.modelData.project || row.modelData.detail || row.modelData.branch || "").length > 0
                                         width: Math.max(0, parent.width - panelStatus.implicitWidth - 5)
                                         textFormat: Text.PlainText
-                                        text: "· " + (row.modelData.project || row.modelData.detail || "")
+                                        text: {
+                                            const label = (row.modelData.label || "").trim().toLowerCase()
+                                            let base = (row.modelData.project || "").trim()
+                                            if (!base)
+                                                base = (row.modelData.detail || "").trim()
+                                            if (label && base.toLowerCase().startsWith(label))
+                                                base = base.slice(label.length).replace(/^(\s*·\s*|\s+)/, "")
+                                            let text = base.length > 0 ? "· " + base : ""
+                                            if ((row.modelData.branch || "").length > 0)
+                                                text += " · " + row.modelData.branch
+                                            if ((row.modelData.url || "").length > 0)
+                                                text += " ↗"
+                                            return text
+                                        }
                                         color: root.barForeground
                                         opacity: 0.65
                                         font.family: Commons.Style.font.family
@@ -326,6 +361,18 @@ Ui.Panel {
                     opacity: 0.6
                     font.family: Commons.Style.font.family
                     font.pixelSize: Commons.Style.font.body
+                    wrapMode: Text.Wrap
+                }
+
+                Text {
+                    width: parent.width
+                    visible: root.systemDnd
+                    textFormat: Text.PlainText
+                    text: strings.t("dndOn")
+                    color: root.barForeground
+                    opacity: 0.55
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.caption
                     wrapMode: Text.Wrap
                 }
 

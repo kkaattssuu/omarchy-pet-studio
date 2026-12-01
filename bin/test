@@ -318,6 +318,36 @@ printf 'local\n' > "$XDG_CONFIG_HOME/omarchy/defaults/agent"
 printf 'open-code\n' > "$XDG_CONFIG_HOME/omarchy/defaults/agent"
 [[ "$("$app" hooks status | head -1)" == $'omarchy-default\topencode\tOpenCode' ]]
 
+# Shell integration installs a managed block with a safe backup and removes it cleanly.
+mkdir -p "$stage/home"
+printf '# user bashrc\n' > "$stage/home/.bashrc"
+HOME="$stage/home" "$app" hooks install shell >/dev/null
+grep -q '>>> omarchy-pet-studio >>>' "$stage/home/.bashrc"
+[[ -f "$XDG_DATA_HOME/omarchy-pet-studio/shell/pet-studio.bash" ]]
+ls "$stage/home"/.bashrc.before-pet-studio-*.bak >/dev/null
+[[ "$(HOME="$stage/home" "$app" hooks status | awk -F '\t' '$1 == "shell" && $2 == "connected"' | wc -l)" == 1 ]]
+HOME="$stage/home" "$app" hooks uninstall shell >/dev/null
+! grep -q '>>> omarchy-pet-studio >>>' "$stage/home/.bashrc"
+[[ "# user bashrc" == "$(cat "$stage/home/.bashrc")" ]]
+
+# Omarchy lifecycle hooks are generated with one command and removed cleanly.
+"$app" hooks install omarchy >/dev/null
+for event in post-update battery-low theme-set; do
+    [[ -x "$XDG_CONFIG_HOME/omarchy/hooks/$event.d/50-omarchy-pet-studio.sh" ]]
+done
+[[ "$("$app" hooks status | awk -F '\t' '$1 == "omarchy-post-update" && $2 == "connected"' | wc -l)" == 1 ]]
+"$app" hooks uninstall omarchy >/dev/null
+! test -e "$XDG_CONFIG_HOME/omarchy/hooks/post-update.d/50-omarchy-pet-studio.sh"
+
+# Per-theme pet pairing writes to the current theme and can be cleared.
+mkdir -p "$XDG_STATE_HOME/omarchy/current"
+printf 'fixture-theme\n' > "$XDG_STATE_HOME/omarchy/current/theme.name"
+"$app" theme set "$installed"
+[[ "$("$app" theme show | jq -r '.pets["fixture-theme"]')" == "$installed" ]]
+"$app" theme clear
+[[ "$("$app" theme show | jq -r '.pets["fixture-theme"] // ""')" == "" ]]
+rm -f "$XDG_STATE_HOME/omarchy/current/theme.name"
+
 cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/omarchy-pet-studio.conf" <<'CONF'
 [notifications]
 watchDesktopApps=false
@@ -399,6 +429,106 @@ assert_query '.sessions[] | select(.id == "claude:claude-test") | .state == "rea
 "$app" dismiss claude:claude-test
 "$app" dismiss manual:record
 
+# Phase 1: wrapped commands pass through the exit code and report a jumpable job.
+run_exit=0
+"$app" run --label fixture-fail -- sh -c 'exit 3' || run_exit=$?
+[[ "$run_exit" == 3 ]]
+assert_query '.sessions[] | select(.kind == "job" and .exitCode == 3) | .state == "blocked"'
+assert_query '.sessions[] | select(.detail | test("^fixture-fail failed")) | .state == "blocked"'
+"$app" run --label fixture-pass -- sh -c 'sleep 0.2; exit 0'
+assert_query '.sessions[] | select(.detail | test("^fixture-pass passed")) | .state == "ready"'
+"$app" run --min-seconds 5 --label fixture-quick -- true >/dev/null
+[[ "$("$app" activity | jq '[.sessions[] | select(.detail | test("^fixture-quick"))] | length')" == 0 ]]
+if "$app" run --url 'file:///tmp/nope' --label fixture-bad-url -- true >/dev/null 2>&1; then
+    exit 1
+fi
+
+# Phase 3: a dropped remote transport never reports a false failure.
+"$app" run --remote --label fixture-sync -- sh -c 'exit 255' || true
+assert_query '.sessions[] | select(.kind == "remote") | .state == "unknown"'
+"$app" activity unknown-job complete "Remote finished late" --kind remote >/dev/null
+
+# Shell reporting uses the same job pipeline without forking a wrapper.
+"$app" report --label fixture-build --duration-ms 4200 --exit 0 --pid $$ --project demo
+assert_query '.sessions[] | select(.detail == "fixture-build passed (4s)") | .state == "ready"'
+
+# Activity flags enrich manual sessions and reject unsafe URLs.
+"$app" activity flagged review "Reviewing" --kind ci --url https://example.com/run/1 \
+    --workspace 3 --branch feature
+assert_query '.sessions[] | select(.id == "manual:flagged") | .kind == "ci" and .url == "https://example.com/run/1" and .workspace == "3" and .branch == "feature"'
+if "$app" activity flagged2 ready --url 'javascript:alert(1)' >/dev/null 2>&1; then
+    exit 1
+fi
+
+# A GitHub Actions helper reports its URL and completion through the same store.
+mkdir -p "$stage/fake-bin"
+cat > "$stage/fake-bin/gh" <<'GH'
+#!/bin/sh
+case "$1 $2" in
+    "run view") printf 'https://example.com/actions/runs/42\n' ;;
+    "run watch") sleep 0.1; exit 0 ;;
+    "pr view") printf 'https://example.com/pr/7\n' ;;
+    "pr checks") sleep 0.1; exit 0 ;;
+    *) exit 1 ;;
+esac
+GH
+chmod +x "$stage/fake-bin/gh"
+PATH="$stage/fake-bin:$PATH" "$app" watch-ci --run 42 --label ci-fixture
+assert_query '.sessions[] | select(.id == "ci:42") | .state == "ready" and .url == "https://example.com/actions/runs/42" and .kind == "ci"'
+"$app" dismiss ci:42
+
+# Keyboard focus and dictation cues reach the running service.
+"$app" focus --next
+"$app" dictation start
+assert_query '.listening == true'
+"$app" dictation stop
+assert_query '.listening == false'
+
+# Phase 2: Omarchy DND state is visible to the pet and bar.
+mkdir -p "$XDG_STATE_HOME/omarchy/notifications"
+printf '{"dnd":true}' > "$XDG_STATE_HOME/omarchy/notifications/quiet.json"
+assert_query '.dnd == true'
+printf '{"dnd":false}' > "$XDG_STATE_HOME/omarchy/notifications/quiet.json"
+assert_query '.dnd == false'
+
+# Phase 3: local model readiness and account quota signals.
+mkdir -p "$XDG_STATE_HOME/omarchy/agent-local"
+printf '{"models":{"fixture-model":{"state":"downloading"}},"share_error":""}' \
+    > "$XDG_STATE_HOME/omarchy/agent-local/status.json"
+sleep 4.5
+printf '{"models":{"fixture-model":{"state":"ready"}},"share_error":""}' \
+    > "$XDG_STATE_HOME/omarchy/agent-local/status.json"
+for attempt in {1..60}; do
+    "$app" activity | jq -e '.sessions[] | select(.id == "model:fixture-model")' >/dev/null 2>&1 && break
+    sleep 0.2
+done
+assert_query '.sessions[] | select(.id == "model:fixture-model") | .state == "ready" and .kind == "model"'
+mkdir -p "$XDG_STATE_HOME/omarchy/agents/usage"
+printf '{"exhausted":true}' > "$XDG_STATE_HOME/omarchy/agents/usage/claude.json"
+for attempt in {1..40}; do
+    "$app" activity | jq -e '.sessions[] | select(.id == "quota:claude")' >/dev/null 2>&1 && break
+    sleep 0.2
+done
+assert_query '.sessions[] | select(.id == "quota:claude") | .state == "waiting" and .action == "omarchy-agents"'
+"$app" dismiss "quota:claude"
+"$app" dismiss "model:fixture-model"
+
+# Phase 4: reminders produce a visual cue without an unread D-Bus session.
+cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/omarchy-pet-studio.conf" <<'CONF'
+[notifications]
+watchDesktopApps=true
+[workflows]
+reactToReminders=true
+CONF
+printf '[{"key":"reminder-fixture","app":"Omarchy","summary":"Reminder","body":"Check the oven","ts":%s}]' \
+    "$(date +%s)" > "$XDG_STATE_HOME/omarchy/notifications/live.json"
+for attempt in {1..40}; do
+    "$app" activity | jq -e '.cue.at > 0' >/dev/null 2>&1 && break
+    sleep 0.1
+done
+assert_query '.cue.title == "Reminder" and (.cue.text | test("Check the oven"))'
+[[ "$("$app" activity | jq '[.sessions[] | select(.id | test("reminder"))] | length')" == 0 ]]
+
 cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/omarchy-pet-studio.conf" <<'CONF'
 [notifications]
 watchDesktopApps=true
@@ -422,7 +552,40 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" screenshot-studio "$s
 [[ -s "$stage/prefs.png" ]]
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" screenshot-pet "$stage/pet.png" >/dev/null
 [[ -s "$stage/pet.png" ]]
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" screenshot-pet-states "$stage/pet-states" >/dev/null
+[[ -s "$stage/pet-states/pet-idle.png" && -s "$stage/pet-states/pet-listening.png" && -s "$stage/pet-states/toast-job-failed.png" ]]
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$app" screenshot-studio "$stage/import.png" "" 0 import >/dev/null
+[[ -s "$stage/import.png" ]]
+mkdir -p "$stage/slow-bin"
+cat > "$stage/slow-bin/codex" <<SH
+#!/bin/sh
+/usr/bin/sleep 1.5
+exec "$stage/agents/codex" "\$@"
+SH
+chmod +x "$stage/slow-bin/codex"
+PATH="$stage/slow-bin:$agent_path" PET_TEST_FIXTURE="$stage/example.codex-pet" \
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    "$app" screenshot-generation "$stage/generation-shots" >/dev/null
+[[ -s "$stage/generation-shots/generation-progress.png" && -s "$stage/generation-shots/generation-complete.png" ]]
 
+# Leave the activity store empty for the OpenCode plugin check.
+cat > "$XDG_CONFIG_HOME/omarchy-pet-studio/omarchy-pet-studio.conf" <<'CONF'
+[notifications]
+watchDesktopApps=false
+CONF
+"$app" dismiss manual:flagged
+"$app" dismiss manual:demo
+"$app" dismiss manual:unknown-job
+"$app" dismiss gui:t3-code
+"$app" dismiss system:battery
+"$app" clear-read
+for attempt in {1..20}; do
+    [[ "$("$app" activity | jq '[.sessions[] | select(.state == "review" or .state == "waiting" or .state == "ready" or .state == "unknown")] | length')" == 0 ]] && break
+    sleep 0.1
+done
+
+"$app" dismiss "job:omarchy-pet-studio:$$"
+"$app" dismiss "job:demo:$$"
 node --input-type=module - "$root/integrations/opencode/server.js" <<'JS'
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -462,4 +625,4 @@ JS
 
 "$app" stop
 wait "$overlay_pid" 2>/dev/null || true
-echo "Codex, Claude, OpenCode, bridge, hooks, and UI checks passed."
+echo "Codex, Claude, OpenCode, bridge, workflows, hooks, and UI checks passed."

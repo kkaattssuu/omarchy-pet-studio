@@ -10,9 +10,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QFileInfo>
+#include <QJsonValue>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStringList>
 
 namespace {
 const QStringList kAgents{
@@ -58,6 +61,71 @@ QString classify(const QString &text)
     return {};
 }
 
+QString stateHome()
+{
+    const auto state = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+    return state.isEmpty() ? QDir::homePath() + "/.local/state" : state;
+}
+
+QString modelState(const QJsonValue &value)
+{
+    if (value.isString())
+        return value.toString().toLower();
+    const auto object = value.toObject();
+    for (const auto &key : {QStringLiteral("state"), QStringLiteral("status"), QStringLiteral("phase")}) {
+        const auto text = object.value(key).toString();
+        if (!text.isEmpty())
+            return text.toLower();
+    }
+    if (object.value("failed").toBool())
+        return QStringLiteral("failed");
+    if (object.value("ready").toBool() || object.value("downloaded").toBool()
+        || object.value("running").toBool())
+        return QStringLiteral("ready");
+    if (object.value("progress").toDouble(-1) >= 100)
+        return QStringLiteral("ready");
+    return {};
+}
+
+bool readyState(const QString &state)
+{
+    return state == "ready" || state == "running" || state == "loaded"
+        || state == "complete" || state == "completed" || state == "downloaded"
+        || state == "done" || state == "available";
+}
+
+bool failedState(const QString &state)
+{
+    return state == "failed" || state == "error" || state == "blocked"
+        || state == "cancelled" || state == "canceled";
+}
+
+double percentValue(const QJsonValue &value)
+{
+    const auto object = value.toObject();
+    for (const auto &key : {QStringLiteral("percent"), QStringLiteral("usedPercent"),
+                            QStringLiteral("usagePercent"), QStringLiteral("used_percent"),
+                            QStringLiteral("usage"), QStringLiteral("used")}) {
+        const auto candidate = object.value(key);
+        if (candidate.isDouble())
+            return candidate.toDouble();
+        if (candidate.isString()) {
+            bool ok = false;
+            const auto number = candidate.toString().remove('%').toDouble(&ok);
+            if (ok)
+                return number;
+        }
+    }
+    const auto used = object.value("used").toDouble(-1);
+    const auto limit = object.value("limit").toDouble(-1);
+    if (used >= 0 && limit > 0)
+        return used * 100.0 / limit;
+    const auto remaining = object.value("remaining").toDouble(-1);
+    if (remaining >= 0 && limit > 0)
+        return 100.0 - remaining * 100.0 / limit;
+    return -1;
+}
+
 QString labelFor(const QString &app)
 {
     const auto lower = app.toLower();
@@ -84,14 +152,16 @@ QString labelFor(const QString &app)
 GuiBridge::GuiBridge(ActivityStore *store, QObject *parent)
     : QObject(parent), store(store)
 {
-    notificationsDir = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation)
-        + "/omarchy/notifications";
+    notificationsDir = stateHome() + "/omarchy/notifications";
+    agentLocalStatusPath = stateHome() + "/omarchy/agent-local/status.json";
+    usageDir = stateHome() + "/omarchy/agents/usage";
     startedAt = QDateTime::currentMSecsSinceEpoch() / 1000.0;
 
     inhibitorTimer.setInterval(4000);
     connect(&inhibitorTimer, &QTimer::timeout, this, &GuiBridge::pollInhibitors);
     scanTimer.setInterval(4000);
     connect(&scanTimer, &QTimer::timeout, this, &GuiBridge::scanNotifications);
+    connect(&scanTimer, &QTimer::timeout, this, &GuiBridge::scanWorkflows);
     connect(&watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &path) {
         if (!enabled())
             return;
@@ -109,6 +179,14 @@ GuiBridge::GuiBridge(ActivityStore *store, QObject *parent)
         }
         scanNotifications();
     });
+    connect(&workflowWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &) {
+        scanWorkflows();
+    });
+    connect(&workflowWatcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &path) {
+        if (QFileInfo(path).isDir())
+            addWorkflowPaths();
+        scanWorkflows();
+    });
 }
 
 bool GuiBridge::enabled() const
@@ -125,10 +203,28 @@ void GuiBridge::start()
         if (QFile::exists(path))
             watcher.addPath(path);
     }
+    addWorkflowPaths();
     pollInhibitors();
     scanNotifications();
+    scanWorkflows();
     inhibitorTimer.start();
     scanTimer.start();
+}
+
+void GuiBridge::addWorkflowPaths()
+{
+    if (QFileInfo::exists(agentLocalStatusPath) && !workflowWatcher.files().contains(agentLocalStatusPath))
+        workflowWatcher.addPath(agentLocalStatusPath);
+    if (QFileInfo(usageDir).isDir() && !workflowWatcher.directories().contains(usageDir))
+        workflowWatcher.addPath(usageDir);
+    if (!QFileInfo::exists(agentLocalStatusPath)) {
+        const auto parent = QFileInfo(agentLocalStatusPath).absolutePath();
+        if (QFileInfo(parent).isDir() && !workflowWatcher.directories().contains(parent))
+            workflowWatcher.addPath(parent);
+    }
+    for (const auto &entry : QDir(usageDir).entryInfoList({QStringLiteral("*.json")}, QDir::Files))
+        if (!workflowWatcher.files().contains(entry.absoluteFilePath()))
+            workflowWatcher.addPath(entry.absoluteFilePath());
 }
 
 void GuiBridge::clearT3()
@@ -210,6 +306,20 @@ void GuiBridge::scanFile(const QString &path, bool baseline)
             continue;
         const auto summary = entry.value("summary").toString();
         const auto body = entry.value("body").toString();
+        const auto category = entry.value("category").toString();
+        const bool reminder = app.contains("reminder", Qt::CaseInsensitive)
+            || category.contains("reminder", Qt::CaseInsensitive)
+            || summary.contains("reminder", Qt::CaseInsensitive)
+            || body.contains("reminder", Qt::CaseInsensitive);
+        if (reminder) {
+            if (QSettings().value("workflows/reactToReminders", false).toBool()) {
+                auto text = summary;
+                if (!body.isEmpty() && body != summary)
+                    text += QStringLiteral(" · ") + body;
+                store->cue(QStringLiteral("Reminder"), text, QStringLiteral("#f59e0b"));
+            }
+            continue;
+        }
         const auto haystack = app + " " + summary;
         if (!knownApp(haystack))
             continue;
@@ -233,4 +343,147 @@ void GuiBridge::scanFile(const QString &path, bool baseline)
             {"external", true},
         });
     }
+}
+
+void GuiBridge::scanWorkflows()
+{
+    updateDictation();
+    const auto baseline = firstWorkflowScan;
+    if (QSettings().value("workflows/watchLocalModels", true).toBool())
+        scanLocalModels(baseline);
+    if (QSettings().value("workflows/watchAgentQuotas", true).toBool())
+        scanAgentQuotas(baseline);
+    firstWorkflowScan = false;
+}
+
+void GuiBridge::scanLocalModels(bool baseline)
+{
+    QFile file(agentLocalStatusPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const auto root = QJsonDocument::fromJson(file.read(512 * 1024)).object();
+    const auto models = root.value("models").toObject();
+    QSet<QString> present;
+    for (auto it = models.begin(); it != models.end(); ++it) {
+        const auto name = it.key();
+        const auto modelKey = slug(name);
+        present.insert(modelKey);
+        const auto state = modelState(it.value());
+        const auto previous = modelStates.value(modelKey);
+        modelStates[modelKey] = state;
+        if (baseline || previous == state)
+            continue;
+        if (readyState(state) && !readyState(previous)) {
+            QJsonObject event;
+            event["session"] = "model:" + modelKey;
+            event["activity"] = "ready";
+            event["agent"] = "local-model";
+            event["label"] = "Local model";
+            event["project"] = name;
+            event["kind"] = "model";
+            event["detail"] = QStringLiteral("Local model ready · %1").arg(name);
+            store->accept(event);
+        } else if (failedState(state)) {
+            QJsonObject event;
+            event["session"] = "model:" + modelKey;
+            event["activity"] = "blocked";
+            event["agent"] = "local-model";
+            event["label"] = "Local model";
+            event["project"] = name;
+            event["kind"] = "model";
+            event["detail"] = QStringLiteral("Local model needs attention · %1").arg(name);
+            store->accept(event);
+        }
+    }
+    for (auto it = modelStates.begin(); it != modelStates.end();) {
+        if (!present.contains(it.key()) && !it.value().isEmpty())
+            it = modelStates.erase(it);
+        else
+            ++it;
+    }
+
+    const auto shareError = root.value("share_error").toString();
+    if (!baseline && !shareError.isEmpty() && shareError != lastShareError) {
+        QJsonObject event;
+        event["session"] = "model:share";
+        event["activity"] = "blocked";
+        event["agent"] = "local-model";
+        event["label"] = "Local model";
+        event["project"] = "Sharing";
+        event["kind"] = "model";
+        event["detail"] = shareError.left(140);
+        store->accept(event);
+    }
+    lastShareError = shareError;
+}
+
+void GuiBridge::scanAgentQuotas(bool baseline)
+{
+    QDir directory(usageDir);
+    const auto threshold = qBound(1, QSettings().value("workflows/quotaThreshold", 90).toInt(), 100);
+    for (const auto &entry : directory.entryInfoList({QStringLiteral("*.json")}, QDir::Files)) {
+        QFile file(entry.absoluteFilePath());
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const auto root = QJsonDocument::fromJson(file.read(512 * 1024)).object();
+        auto percent = percentValue(root);
+        const auto windows = root.value("windows").toArray();
+        for (const auto &window : windows)
+            percent = qMax(percent, percentValue(window));
+        const bool nearLimit = root.value("exhausted").toBool()
+            || root.value("rateLimited").toBool()
+            || root.value("rate_limited").toBool()
+            || percent >= threshold;
+        const auto id = entry.completeBaseName();
+        const auto key = slug(id);
+        if (!nearLimit) {
+            if (quotaNear.remove(key)) {
+                QJsonObject cleared;
+                cleared["session"] = "quota:" + key;
+                cleared["activity"] = "clear";
+                store->accept(cleared);
+                quotaNotifiedAt.remove(key);
+            }
+            continue;
+        }
+        if (baseline || !quotaNear.contains(key))
+            quotaNotifiedAt.remove(key);
+        quotaNear.insert(key);
+        if (baseline)
+            continue;
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        if (quotaNotifiedAt.value(key) > 0 && now - quotaNotifiedAt.value(key) < 30 * 60 * 1000)
+            continue;
+        quotaNotifiedAt[key] = now;
+        auto label = labelFor(id);
+        if (label == id)
+            label = id.left(1).toUpper() + id.mid(1);
+        QJsonObject event;
+        event["session"] = "quota:" + key;
+        event["activity"] = "waiting";
+        event["agent"] = key;
+        event["label"] = label;
+        event["project"] = "Account";
+        event["kind"] = "system";
+        event["action"] = "omarchy-agents";
+        event["detail"] = QStringLiteral("%1 account near limit").arg(label);
+        store->accept(event);
+    }
+}
+
+void GuiBridge::updateDictation()
+{
+    if (!QSettings().value("workflows/showDictationCue", false).toBool())
+        return;
+    bool listening = false;
+    for (const auto &name : {QStringLiteral("superwhisper"), QStringLiteral("voxtype"),
+                             QStringLiteral("hex"), QStringLiteral("whisperflow")}) {
+        QProcess probe;
+        probe.start(QStringLiteral("pgrep"), {QStringLiteral("-x"), name});
+        if (probe.waitForFinished(180) && probe.exitCode() == 0) {
+            listening = true;
+            break;
+        }
+    }
+    store->setListening(listening);
 }

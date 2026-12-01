@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.vuhungthang.pet-studio",
   "name": "Pet Studio",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": "vuhungthang",
   "license": "MIT",
   "description": "Control your animated desktop pet from the Omarchy bar.",

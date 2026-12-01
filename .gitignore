@@ -2,3 +2,4 @@
 /pkgbuild/*.pkg.tar.*
 /pkgbuild/pkg/
 /pkgbuild/src/
+/docs/screenshots/ui-review/

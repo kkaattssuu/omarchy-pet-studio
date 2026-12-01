@@ -9,9 +9,22 @@ ApplicationWindow {
     id: root
     property bool showPreferencesOnOpen: false
     property string initialPreferencesPage: ""
+    property real initialPreferencesScroll: 0
+    property string initialDialog: ""
     Component.onCompleted: {
         studio.trackOverlay()
-        if (showPreferencesOnOpen)
+        if (initialDialog === "import") {
+            importDialog.open()
+        } else if (initialDialog === "generate") {
+            openGenerator()
+        } else if (initialDialog === "delete") {
+            if (deletePath.length === 0 && studio.pets.length > 0) {
+                deleteName = studio.pets[0].name
+                deletePath = studio.pets[0].path
+            }
+            deleteDialog.open()
+        }
+        if (showPreferencesOnOpen && initialDialog === "")
             preferences.openPage(initialPreferencesPage)
     }
     width: 860
@@ -309,6 +322,117 @@ ApplicationWindow {
         }
     }
 
+    component StudioCheckBox: T.CheckBox {
+        id: box
+        property string description: ""
+        leftPadding: indicator.width + spacing
+        rightPadding: 0
+        topPadding: 3
+        bottomPadding: 3
+        spacing: 10
+        hoverEnabled: true
+        font.pixelSize: 13
+        implicitWidth: leftPadding + contentColumn.implicitWidth + rightPadding
+        implicitHeight: Math.max(indicator.height, contentColumn.implicitHeight) + topPadding + bottomPadding
+
+        indicator: Rectangle {
+            x: 0
+            y: box.description.length > 0
+               ? box.topPadding + 1
+               : box.topPadding + Math.max(0, Math.round((box.availableHeight - height) / 2))
+            width: 18
+            height: 18
+            radius: 5
+            color: box.checked ? root.accent : root.stageColor
+            border.width: box.visualFocus ? 2 : 1
+            border.color: box.visualFocus ? root.ink
+                        : box.checked ? root.accent
+                        : box.hovered && box.enabled ? root.quiet : root.line
+            opacity: box.enabled ? 1 : 0.45
+
+            Canvas {
+                anchors.fill: parent
+                visible: box.checked
+                property color strokeColor: root.accentText
+                onVisibleChanged: if (visible) requestPaint()
+                onStrokeColorChanged: if (visible) requestPaint()
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.reset()
+                    ctx.strokeStyle = strokeColor
+                    ctx.lineWidth = 2.0
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    ctx.beginPath()
+                    ctx.moveTo(4.5, 9.2)
+                    ctx.lineTo(7.7, 12.4)
+                    ctx.lineTo(13.5, 5.8)
+                    ctx.stroke()
+                }
+            }
+        }
+
+        contentItem: ColumnLayout {
+            id: contentColumn
+            spacing: 2
+            Label {
+                Layout.fillWidth: true
+                text: box.text
+                textFormat: Text.PlainText
+                font: box.font
+                color: box.enabled ? root.ink : root.muted
+                wrapMode: Text.WordWrap
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: box.description.length > 0
+                text: box.description
+                textFormat: Text.PlainText
+                font.pixelSize: 11
+                color: root.muted
+                wrapMode: Text.WordWrap
+            }
+        }
+    }
+
+    component StudioSectionCard: Rectangle {
+        id: sectionCard
+        property string title: ""
+        default property alias contents: cardBody.data
+        Layout.fillWidth: true
+        implicitHeight: cardColumn.implicitHeight + 22
+        radius: 10
+        color: root.stageColor
+        border.width: 1
+        border.color: root.line
+
+        ColumnLayout {
+            id: cardColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 11
+            spacing: 6
+
+            Label {
+                visible: sectionCard.title.length > 0
+                Layout.fillWidth: true
+                text: sectionCard.title
+                textFormat: Text.PlainText
+                color: root.muted
+                font.pixelSize: 11
+                font.weight: Font.Bold
+                font.letterSpacing: 0.7
+            }
+
+            ColumnLayout {
+                id: cardBody
+                Layout.fillWidth: true
+                spacing: 6
+            }
+        }
+    }
+
     Shortcut {
         sequence: "Ctrl+Q"
         context: Qt.ApplicationShortcut
@@ -331,7 +455,7 @@ ApplicationWindow {
         objectName: "preferencesDialog"
         anchors.centerIn: parent
         width: Math.min(600, root.width - 48)
-        height: Math.min(400, root.height - 48)
+        height: Math.min(540, root.height - 44)
         leftPadding: 20
         rightPadding: 20
         topPadding: 10
@@ -352,10 +476,49 @@ ApplicationWindow {
             pet: qsTr("Pet appearance"),
             notifications: qsTr("Notifications"),
             connections: qsTr("Agent connections"),
-            models: qsTr("Generation models")
+            models: qsTr("Generation models"),
+            workflows: qsTr("Workflows")
         })
         readonly property var notificationModes: [qsTr("Only when window is unfocused"), qsTr("Always"), qsTr("Off")]
         readonly property int connectedAgentCount: studio.hookAgents.filter(item => item.installable && item.installed).length
+        readonly property string petSummary: {
+            let parts = [qsTr("%1 px").arg(studio.petWidth), corner.displayText]
+            if (studio.notificationSettings.followActiveMonitor)
+                parts.push(qsTr("Active monitor"))
+            const hover = studio.notificationSettings.hoverBehavior || "normal"
+            if (hover === "fade")
+                parts.push(qsTr("Fade on hover"))
+            else if (hover === "dodge")
+                parts.push(qsTr("Dodge on hover"))
+            return parts.join(" · ")
+        }
+        readonly property string notificationsSummary: {
+            const base = notificationModes[studio.notificationSettings.mode] || ""
+            return studio.notificationSettings.respectSystemDnd
+                   ? qsTr("%1 · Respects DND").arg(base)
+                   : base
+        }
+        readonly property string workflowsSummary: {
+            let parts = []
+            if (studio.shellIntegration)
+                parts.push(qsTr("Terminal tracking"))
+            if (studio.notificationSettings.watchLocalModels)
+                parts.push(qsTr("Local models"))
+            if (studio.notificationSettings.watchAgentQuotas)
+                parts.push(qsTr("Quotas"))
+            if (studio.notificationSettings.reactToReminders)
+                parts.push(qsTr("Reminders"))
+            if (studio.notificationSettings.showDictationCue)
+                parts.push(qsTr("Dictation"))
+            const hooks = Object.values(studio.omarchyHooks || {}).filter(v => v === true).length
+            if (hooks > 0)
+                parts.push(hooks === 1 ? qsTr("1 hook") : qsTr("%1 hooks").arg(hooks))
+            if (parts.length === 0)
+                return qsTr("All off")
+            if (parts.length <= 3)
+                return parts.join(" · ")
+            return parts.slice(0, 2).join(" · ") + qsTr(" · +%1 more").arg(parts.length - 2)
+        }
 
         function showPage(nextPage) {
             if (page === "models")
@@ -416,6 +579,12 @@ ApplicationWindow {
             studio.refreshAgents()
             studio.refreshHooks()
             syncModelState(true)
+            if (root.initialPreferencesScroll > 0) {
+                Qt.callLater(function() {
+                    const maxScroll = Math.max(0, prefScroll.contentItem.contentHeight - prefScroll.availableHeight)
+                    prefScroll.contentItem.contentY = Math.min(root.initialPreferencesScroll, maxScroll)
+                })
+            }
         }
 
         Connections {
@@ -488,11 +657,25 @@ ApplicationWindow {
             clip: true
             contentWidth: availableWidth
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-            ScrollBar.vertical.policy: prefScroll.contentHeight > prefScroll.availableHeight
-                                       ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            ScrollBar.vertical: ScrollBar {
+                id: prefVBar
+                policy: prefScroll.contentHeight > prefScroll.availableHeight
+                        ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                implicitWidth: 6
+                padding: 0
+                contentItem: Rectangle {
+                    implicitWidth: 6
+                    radius: 3
+                    opacity: prefVBar.policy === ScrollBar.AlwaysOn ? 1 : 0
+                    color: prefVBar.pressed ? Qt.rgba(1, 1, 1, 0.48)
+                         : prefVBar.hovered ? Qt.rgba(1, 1, 1, 0.34)
+                                            : Qt.rgba(1, 1, 1, 0.22)
+                }
+                background: Item { implicitWidth: 6 }
+            }
 
             ColumnLayout {
-                width: prefScroll.availableWidth - (prefScroll.ScrollBar.vertical.policy === ScrollBar.AlwaysOn ? 14 : 0)
+                width: prefScroll.availableWidth - (prefVBar.policy === ScrollBar.AlwaysOn ? 12 : 0)
                 spacing: 0
 
                 ColumnLayout {
@@ -502,12 +685,12 @@ ApplicationWindow {
 
                     PreferenceLink {
                         title: preferences.pageTitles.pet
-                        detail: qsTr("%1 px · %2").arg(studio.petWidth).arg(corner.displayText)
+                        detail: preferences.petSummary
                         onClicked: preferences.showPage("pet")
                     }
                     PreferenceLink {
                         title: preferences.pageTitles.notifications
-                        detail: preferences.notificationModes[studio.notificationSettings.mode]
+                        detail: preferences.notificationsSummary
                         onClicked: preferences.showPage("notifications")
                     }
                     PreferenceLink {
@@ -525,6 +708,11 @@ ApplicationWindow {
                                   || qsTr("%1 default model").arg(prefAgentSelect.displayText)
                         onClicked: preferences.showPage("models")
                     }
+                    PreferenceLink {
+                        title: preferences.pageTitles.workflows
+                        detail: preferences.workflowsSummary
+                        onClicked: preferences.showPage("workflows")
+                    }
                 }
 
                 ColumnLayout {
@@ -532,198 +720,254 @@ ApplicationWindow {
                     visible: preferences.page === "pet"
                     spacing: 10
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
+                    StudioSectionCard {
+                        title: qsTr("SIZE & POSITION")
 
-                        RowLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 8
-                            Label {
-                                text: qsTr("Pet size")
-                                color: root.quiet
-                                font.pixelSize: 12
+                            spacing: 4
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    text: qsTr("Pet size")
+                                    color: root.quiet
+                                    font.pixelSize: 12
+                                }
+                                Item { Layout.fillWidth: true }
+                                Label {
+                                    text: qsTr("%1 px").arg(studio.petWidth)
+                                    color: root.ink
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                }
+                                StudioGhostButton {
+                                    visible: studio.petWidth !== 144
+                                    implicitHeight: 20
+                                    leftPadding: 6
+                                    rightPadding: 6
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                    subtle: true
+                                    text: qsTr("Reset")
+                                    onClicked: {
+                                        studio.setPreferences(144, studio.reducedMotion)
+                                        petSize.value = studio.petWidth
+                                    }
+                                }
                             }
-                            Item { Layout.fillWidth: true }
-                            Label {
-                                text: qsTr("%1 px").arg(studio.petWidth)
-                                color: root.ink
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
+
+                            Slider {
+                                id: petSize
+                                Layout.fillWidth: true
+                                from: 72
+                                to: 240
+                                stepSize: 6
+                                value: studio.petWidth
+                                onMoved: studio.setPreferences(value, studio.reducedMotion)
                             }
-                            StudioGhostButton {
-                                visible: studio.petWidth !== 144
-                                implicitHeight: 20
-                                leftPadding: 6
-                                rightPadding: 6
-                                font.pixelSize: 11
-                                font.weight: Font.Medium
-                                subtle: true
-                                text: qsTr("Reset")
-                                onClicked: {
-                                    studio.setPreferences(144, studio.reducedMotion)
-                                    petSize.value = studio.petWidth
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    text: qsTr("Screen position")
+                                    color: root.quiet
+                                    font.pixelSize: 12
+                                }
+                                Item { Layout.fillWidth: true }
+                                Label {
+                                    text: qsTr("Drag the pet to move it anywhere")
+                                    color: root.muted
+                                    font.pixelSize: 11
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                StudioComboBox {
+                                    id: corner
+                                    Layout.fillWidth: true
+                                    model: [qsTr("Top left"), qsTr("Top right"), qsTr("Bottom left"), qsTr("Bottom right")]
+                                    currentIndex: studio.petCorner
+                                    onActivated: studio.placeInCorner(currentIndex)
+                                }
+                                StudioButton {
+                                    text: qsTr("Move")
+                                    onClicked: studio.placeInCorner(corner.currentIndex)
                                 }
                             }
                         }
 
-                        Slider {
-                            id: petSize
+                        StudioCheckBox {
                             Layout.fillWidth: true
-                            from: 72
-                            to: 240
-                            stepSize: 6
-                            value: studio.petWidth
-                            onMoved: studio.setPreferences(value, studio.reducedMotion)
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            Label {
-                                text: qsTr("Screen position")
-                                color: root.quiet
-                                font.pixelSize: 12
-                            }
-                            Item { Layout.fillWidth: true }
-                            Label {
-                                text: qsTr("Drag the pet to move it anywhere")
-                                color: root.muted
-                                font.pixelSize: 11
-                            }
+                            text: qsTr("Follow the active monitor")
+                            checked: studio.notificationSettings.followActiveMonitor
+                            onToggled: studio.setNotificationSetting("followActiveMonitor", checked)
                         }
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 10
-                            StudioComboBox {
-                                id: corner
-                                Layout.fillWidth: true
-                                model: [qsTr("Top left"), qsTr("Top right"), qsTr("Bottom left"), qsTr("Bottom right")]
-                                currentIndex: studio.petCorner
-                                onActivated: studio.placeInCorner(currentIndex)
+                            Label {
+                                text: qsTr("On hover")
+                                color: root.quiet
+                                font.pixelSize: 12
                             }
-                            StudioButton {
-                                text: qsTr("Move")
-                                onClicked: studio.placeInCorner(corner.currentIndex)
+                            StudioComboBox {
+                                id: hoverMode
+                                Layout.fillWidth: true
+                                model: [qsTr("Normal"), qsTr("Fade"), qsTr("Dodge")]
+                                currentIndex: Math.max(0, ["normal", "fade", "dodge"]
+                                                       .indexOf(studio.notificationSettings.hoverBehavior))
+                                onActivated: studio.setNotificationSetting(
+                                                 "hoverBehavior",
+                                                 ["normal", "fade", "dodge"][currentIndex])
                             }
                         }
                     }
 
-                    CheckBox {
-                        text: qsTr("Reduce pet motion")
-                        leftPadding: 0
-                        topPadding: 2
-                        bottomPadding: 2
-                        font.pixelSize: 13
-                        checked: studio.reducedMotion
-                        onToggled: studio.setPreferences(studio.petWidth, checked)
+                    StudioSectionCard {
+                        title: qsTr("VISIBILITY & MOTION")
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: 16
+                            rowSpacing: 4
+
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Reduce pet motion")
+                                checked: studio.reducedMotion
+                                onToggled: studio.setPreferences(studio.petWidth, checked)
+                            }
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Hide during fullscreen")
+                                checked: studio.notificationSettings.hideOnFullscreen
+                                onToggled: studio.setNotificationSetting("hideOnFullscreen", checked)
+                            }
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Hide while recording")
+                                checked: studio.notificationSettings.hideOnScreenRecord
+                                onToggled: studio.setNotificationSetting("hideOnScreenRecord", checked)
+                            }
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Hide during screenshots")
+                                checked: studio.notificationSettings.hideOnCapture
+                                onToggled: studio.setNotificationSetting("hideOnCapture", checked)
+                            }
+                        }
                     }
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
                     visible: preferences.page === "notifications"
-                    spacing: 12
+                    spacing: 10
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 5
+                    StudioSectionCard {
+                        title: qsTr("DELIVERY")
 
-                        Label {
-                            text: qsTr("Desktop notifications")
-                            color: root.quiet
-                            font.pixelSize: 12
-                        }
-                        StudioComboBox {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            model: preferences.notificationModes
-                            currentIndex: studio.notificationSettings.mode
-                            onActivated: studio.setNotificationSetting("mode", currentIndex)
+                            spacing: 5
+
+                            Label {
+                                text: qsTr("Desktop notifications")
+                                color: root.quiet
+                                font.pixelSize: 12
+                            }
+                            StudioComboBox {
+                                Layout.fillWidth: true
+                                model: preferences.notificationModes
+                                currentIndex: studio.notificationSettings.mode
+                                onActivated: studio.setNotificationSetting("mode", currentIndex)
+                            }
+                        }
+
+                        StudioCheckBox {
+                            Layout.fillWidth: true
+                            text: qsTr("Respect Omarchy Do Not Disturb")
+                            description: qsTr("Silences sounds and toasts while keeping the unread badge.")
+                            checked: studio.notificationSettings.respectSystemDnd
+                            onToggled: studio.setNotificationSetting("respectSystemDnd", checked)
                         }
                     }
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
+                    StudioSectionCard {
+                        title: qsTr("NOTIFY ON")
 
-                        Label {
-                            text: qsTr("Notify on")
-                            color: root.quiet
-                            font.pixelSize: 12
-                        }
-                        RowLayout {
+                        GridLayout {
                             Layout.fillWidth: true
-                            spacing: 18
+                            columns: 2
+                            columnSpacing: 16
+                            rowSpacing: 4
 
-                            CheckBox {
+                            StudioCheckBox {
+                                Layout.fillWidth: true
                                 text: qsTr("Needs input")
-                                leftPadding: 0
-                                topPadding: 2
-                                bottomPadding: 2
-                                font.pixelSize: 13
                                 checked: studio.notificationSettings.notifyWaiting
                                 onToggled: studio.setNotificationSetting("notifyWaiting", checked)
                             }
-                            CheckBox {
+                            StudioCheckBox {
+                                Layout.fillWidth: true
                                 text: qsTr("Finished")
-                                leftPadding: 0
-                                topPadding: 2
-                                bottomPadding: 2
-                                font.pixelSize: 13
                                 checked: studio.notificationSettings.notifyReady
                                 onToggled: studio.setNotificationSetting("notifyReady", checked)
                             }
-                            CheckBox {
+                            StudioCheckBox {
+                                Layout.fillWidth: true
                                 text: qsTr("Errors")
-                                leftPadding: 0
-                                topPadding: 2
-                                bottomPadding: 2
-                                font.pixelSize: 13
                                 checked: studio.notificationSettings.notifyBlocked
                                 onToggled: studio.setNotificationSetting("notifyBlocked", checked)
                             }
-                            Item { Layout.fillWidth: true }
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Outcome unknown")
+                                checked: studio.notificationSettings.notifyUnknown
+                                onToggled: studio.setNotificationSetting("notifyUnknown", checked)
+                            }
                         }
                     }
 
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: 2
-                        columnSpacing: 20
-                        rowSpacing: 4
+                    StudioSectionCard {
+                        title: qsTr("PET & SOUND")
 
-                        CheckBox {
-                            text: qsTr("Show pet badge & bubble")
-                            leftPadding: 0
-                            topPadding: 2
-                            bottomPadding: 2
-                            font.pixelSize: 13
-                            checked: studio.notificationSettings.showBubble
-                            onToggled: studio.setNotificationSetting("showBubble", checked)
-                        }
-                        CheckBox {
-                            text: qsTr("Play sound")
-                            leftPadding: 0
-                            topPadding: 2
-                            bottomPadding: 2
-                            font.pixelSize: 13
-                            checked: studio.notificationSettings.playSound
-                            onToggled: studio.setNotificationSetting("playSound", checked)
-                        }
-                        CheckBox {
-                            text: qsTr("Keep tracking when hidden")
-                            leftPadding: 0
-                            topPadding: 2
-                            bottomPadding: 2
-                            font.pixelSize: 13
-                            checked: studio.notificationSettings.keepTracking
-                            onToggled: studio.setNotificationSetting("keepTracking", checked)
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: 16
+                            rowSpacing: 4
+
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Show pet badge & bubble")
+                                checked: studio.notificationSettings.showBubble
+                                onToggled: studio.setNotificationSetting("showBubble", checked)
+                            }
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Play sound")
+                                checked: studio.notificationSettings.playSound
+                                onToggled: studio.setNotificationSetting("playSound", checked)
+                            }
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Keep tracking when hidden")
+                                checked: studio.notificationSettings.keepTracking
+                                onToggled: studio.setNotificationSetting("keepTracking", checked)
+                            }
                         }
                     }
                 }
@@ -731,12 +975,19 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.fillWidth: true
                     visible: preferences.page === "connections"
-                    spacing: 12
+                    spacing: 10
 
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 6
-                        Item { Layout.fillWidth: true }
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("OMARCHY DEFAULT")
+                            color: root.muted
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                            font.letterSpacing: 0.7
+                        }
                         StudioGhostButton {
                             visible: preferences.unconnectedInstallableCount > 0
                             implicitHeight: 22
@@ -842,12 +1093,9 @@ ApplicationWindow {
                         }
                     }
 
-                    CheckBox {
+                    StudioCheckBox {
+                        Layout.fillWidth: true
                         text: qsTr("Watch desktop apps (T3, Hermes…)")
-                        leftPadding: 0
-                        topPadding: 2
-                        bottomPadding: 2
-                        font.pixelSize: 13
                         checked: studio.notificationSettings.watchDesktopApps
                         onToggled: studio.setNotificationSetting("watchDesktopApps", checked)
                     }
@@ -1067,6 +1315,121 @@ ApplicationWindow {
                         wrapMode: Text.WordWrap
                     }
                 }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: preferences.page === "workflows"
+                    spacing: 8
+
+                    StudioSectionCard {
+                        title: qsTr("BACKGROUND WORK")
+
+                        StudioCheckBox {
+                            Layout.fillWidth: true
+                            text: qsTr("Track long terminal commands")
+                            description: qsTr("Shows a toast and badge when builds or tests finish. Click to jump back.")
+                            checked: studio.shellIntegration
+                            onToggled: studio.setShellIntegration(checked)
+                        }
+
+                        StudioCheckBox {
+                            Layout.fillWidth: true
+                            text: qsTr("Watch local model setup")
+                            checked: studio.notificationSettings.watchLocalModels
+                            onToggled: studio.setNotificationSetting("watchLocalModels", checked)
+                        }
+
+                        StudioCheckBox {
+                            Layout.fillWidth: true
+                            text: qsTr("Watch agent account quotas")
+                            checked: studio.notificationSettings.watchAgentQuotas
+                            onToggled: studio.setNotificationSetting("watchAgentQuotas", checked)
+                        }
+                    }
+
+                    StudioSectionCard {
+                        title: qsTr("QUIET CUES")
+
+                        StudioCheckBox {
+                            Layout.fillWidth: true
+                            text: qsTr("React to reminders")
+                            description: qsTr("Visual pet cue only — does not duplicate Omarchy notifications.")
+                            checked: studio.notificationSettings.reactToReminders
+                            onToggled: studio.setNotificationSetting("reactToReminders", checked)
+                        }
+
+                        StudioCheckBox {
+                            Layout.fillWidth: true
+                            text: qsTr("Show dictation listening cue")
+                            checked: studio.notificationSettings.showDictationCue
+                            onToggled: studio.setNotificationSetting("showDictationCue", checked)
+                        }
+                    }
+
+                    StudioSectionCard {
+                        title: qsTr("OMARCHY HOOKS")
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: 16
+                            rowSpacing: 4
+
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Post-update finished")
+                                checked: studio.omarchyHooks["post-update"] === true
+                                onToggled: studio.setOmarchyHook("post-update", checked)
+                            }
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Battery low")
+                                checked: studio.omarchyHooks["battery-low"] === true
+                                onToggled: studio.setOmarchyHook("battery-low", checked)
+                            }
+                            StudioCheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Theme changed")
+                                checked: studio.omarchyHooks["theme-set"] === true
+                                onToggled: studio.setOmarchyHook("theme-set", checked)
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Pet for %1").arg(studio.currentTheme || qsTr("this theme"))
+                                color: root.quiet
+                                font.pixelSize: 12
+                            }
+                            StudioComboBox {
+                                id: themePet
+                                Layout.fillWidth: true
+                                readonly property var paths: [""].concat(studio.pets.map(function(p) { return p.path }))
+                                model: [qsTr("No theme pet")].concat(studio.pets.map(function(p) { return p.name }))
+                                currentIndex: Math.max(0, paths.indexOf(studio.themePet))
+                                onActivated: studio.setThemePet(currentIndex === 0 ? "" : paths[currentIndex])
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: studio.omarchyHooks["theme-set"] !== true
+                            text: qsTr("Enable Theme changed above to switch pets automatically.")
+                            color: root.muted
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 12
+                    visible: preferences.page !== ""
+                }
             }
         }
 
@@ -1123,11 +1486,57 @@ ApplicationWindow {
         objectName: "deletePetDialog"
         anchors.centerIn: parent
         width: Math.min(400, root.width - 48)
+        leftPadding: 20
+        rightPadding: 20
+        topPadding: 10
+        bottomPadding: 18
         modal: true
         title: qsTr("Delete pet?")
         enter: Transition {}
         exit: Transition {}
         standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            color: root.panel
+            border.color: root.line
+            radius: 14
+        }
+
+        Overlay.modal: Rectangle { color: "#990b100d" }
+
+        header: Item {
+            implicitHeight: deleteHeaderRow.implicitHeight + 22
+            RowLayout {
+                id: deleteHeaderRow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 20
+                anchors.rightMargin: 16
+                anchors.topMargin: 18
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Delete pet?")
+                    color: root.ink
+                    font.pixelSize: 19
+                    font.weight: Font.DemiBold
+                }
+                StudioGhostButton {
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    leftPadding: 0
+                    rightPadding: 0
+                    subtle: true
+                    text: "✕"
+                    font.pixelSize: 13
+                    font.weight: Font.Normal
+                    Accessible.name: qsTr("Close")
+                    onClicked: deleteDialog.close()
+                }
+            }
+        }
 
         contentItem: ColumnLayout {
             spacing: 14
@@ -1136,10 +1545,17 @@ ApplicationWindow {
                 text: qsTr("“%1” will be removed from your library. This can’t be undone.").arg(root.deleteName)
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
-                color: root.ink
+                color: root.quiet
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: root.line
+                opacity: 0.6
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
+                spacing: 8
                 StudioButton {
                     text: qsTr("Cancel")
                     onClicked: deleteDialog.close()
@@ -1160,12 +1576,91 @@ ApplicationWindow {
     Dialog {
         id: closePrompt
         anchors.centerIn: parent
+        width: Math.min(400, root.width - 48)
+        leftPadding: 20
+        rightPadding: 20
+        topPadding: 10
+        bottomPadding: 18
         modal: true
         title: qsTr("Cancel pet generation?")
-        standardButtons: Dialog.Yes | Dialog.No
-        onAccepted: {
-            studio.cancel()
-            closeWhenReady.target = studio
+        enter: Transition {}
+        exit: Transition {}
+        standardButtons: Dialog.NoButton
+
+        background: Rectangle {
+            color: root.panel
+            border.color: root.line
+            radius: 14
+        }
+
+        Overlay.modal: Rectangle { color: "#990b100d" }
+
+        header: Item {
+            implicitHeight: closePromptHeader.implicitHeight + 22
+            RowLayout {
+                id: closePromptHeader
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 20
+                anchors.rightMargin: 16
+                anchors.topMargin: 18
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Cancel pet generation?")
+                    color: root.ink
+                    font.pixelSize: 19
+                    font.weight: Font.DemiBold
+                }
+                StudioGhostButton {
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    leftPadding: 0
+                    rightPadding: 0
+                    subtle: true
+                    text: "✕"
+                    font.pixelSize: 13
+                    font.weight: Font.Normal
+                    Accessible.name: qsTr("Close")
+                    onClicked: closePrompt.close()
+                }
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 14
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("A pet is still being generated. Closing now will stop the current run.")
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: root.quiet
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: root.line
+                opacity: 0.6
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                StudioButton {
+                    text: qsTr("Keep generating")
+                    onClicked: closePrompt.close()
+                }
+                StudioButton {
+                    text: qsTr("Cancel generation")
+                    danger: true
+                    onClicked: {
+                        closePrompt.close()
+                        studio.cancel()
+                        closeWhenReady.target = studio
+                    }
+                }
+            }
         }
     }
 
@@ -1191,6 +1686,10 @@ ApplicationWindow {
         objectName: "importDialog"
         anchors.centerIn: parent
         width: Math.min(480, root.width - 48)
+        leftPadding: 20
+        rightPadding: 20
+        topPadding: 10
+        bottomPadding: 18
         modal: true
         title: qsTr("Import a pet")
         enter: Transition {}
@@ -1218,6 +1717,48 @@ ApplicationWindow {
             finish(studio.importBundle(bundlePath.text))
         }
 
+        background: Rectangle {
+            color: root.panel
+            border.color: root.line
+            radius: 14
+        }
+
+        Overlay.modal: Rectangle { color: "#990b100d" }
+
+        header: Item {
+            implicitHeight: importHeaderRow.implicitHeight + 22
+            RowLayout {
+                id: importHeaderRow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 20
+                anchors.rightMargin: 16
+                anchors.topMargin: 18
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Import a pet")
+                    color: root.ink
+                    font.pixelSize: 19
+                    font.weight: Font.DemiBold
+                }
+                StudioGhostButton {
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    leftPadding: 0
+                    rightPadding: 0
+                    subtle: true
+                    text: "✕"
+                    font.pixelSize: 13
+                    font.weight: Font.Normal
+                    Accessible.name: qsTr("Close")
+                    onClicked: importDialog.close()
+                }
+            }
+        }
+
         contentItem: ColumnLayout {
             spacing: 10
             Label {
@@ -1242,8 +1783,9 @@ ApplicationWindow {
                     onClicked: importDialog.pick(true)
                 }
             }
-            CheckBox {
+            StudioCheckBox {
                 id: manualPath
+                Layout.fillWidth: true
                 text: qsTr("Enter a path manually")
                 enabled: !studio.choosingImport
                 onToggled: if (checked) bundlePath.forceActiveFocus()
@@ -1266,14 +1808,22 @@ ApplicationWindow {
                 wrapMode: Text.Wrap
                 color: "#ffb2aa"
             }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                height: 1
+                color: root.line
+                opacity: 0.6
+            }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                Button {
+                spacing: 8
+                StudioButton {
                     text: qsTr("Cancel")
                     enabled: !studio.choosingImport
                     onClicked: importDialog.close()
                 }
-                Button {
+                StudioButton {
                     text: qsTr("Import pet")
                     visible: manualPath.checked
                     highlighted: true
@@ -1451,7 +2001,7 @@ ApplicationWindow {
                     font.weight: Font.DemiBold
                 }
                 StudioGhostButton {
-                    visible: !generateDialog.showingRun
+                    visible: !studio.busy
                     enabled: !studio.choosingReference
                     implicitWidth: 28
                     implicitHeight: 28
@@ -1591,8 +2141,12 @@ ApplicationWindow {
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
                             }
-                            StudioGhostButton {
+                            StudioButton {
                                 objectName: "pickReferenceImage"
+                                implicitHeight: 30
+                                leftPadding: 10
+                                rightPadding: 10
+                                font.pixelSize: 12
                                 text: qsTr("Attach image…")
                                 enabled: !studio.choosingReference
                                 onClicked: studio.chooseReferenceImage()
@@ -1953,13 +2507,6 @@ ApplicationWindow {
                     color: generateDialog.run.phase === "failed" ? "#ffb2aa" : root.ink
                 }
 
-                StudioButton {
-                    objectName: "toggleGenerationLog"
-                    Layout.alignment: Qt.AlignLeft
-                    text: generateDialog.showLog ? qsTr("Hide agent output") : qsTr("View agent output")
-                    onClicked: generateDialog.showLog = !generateDialog.showLog
-                }
-
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.min(138, root.height * 0.24)
@@ -2006,8 +2553,23 @@ ApplicationWindow {
                     }
                 }
 
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    height: 1
+                    color: root.line
+                    opacity: 0.6
+                }
+
                 RowLayout {
-                    Layout.alignment: Qt.AlignRight
+                    Layout.fillWidth: true
+                    spacing: 8
+                    StudioGhostButton {
+                        objectName: "toggleGenerationLog"
+                        text: generateDialog.showLog ? qsTr("Hide agent output") : qsTr("View agent output")
+                        onClicked: generateDialog.showLog = !generateDialog.showLog
+                    }
+                    Item { Layout.fillWidth: true }
                     StudioButton {
                         visible: studio.busy
                         text: qsTr("Hide progress")
@@ -2016,6 +2578,7 @@ ApplicationWindow {
                     StudioButton {
                         objectName: "cancelGeneration"
                         visible: studio.busy
+                        danger: true
                         enabled: generateDialog.run.phase !== "cancelling" && generateDialog.run.phase !== "checking"
                         text: qsTr("Cancel generation")
                         onClicked: studio.cancel()
@@ -2042,29 +2605,63 @@ ApplicationWindow {
     }
 
     header: Rectangle {
-        implicitHeight: 62
+        implicitHeight: 60
         color: root.color
 
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 22
             anchors.rightMargin: 22
-            spacing: 9
+            spacing: 10
 
             Image {
-                Layout.preferredWidth: 34
-                Layout.preferredHeight: 34
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
                 source: "qrc:/icon.png"
                 fillMode: Image.PreserveAspectFit
                 mipmap: true
             }
             Label {
-                Layout.fillWidth: true
                 text: qsTr("Omarchy Pet Studio")
                 color: root.ink
-                font.pixelSize: 15
+                font.pixelSize: 16
                 font.weight: Font.DemiBold
             }
+            Rectangle {
+                Layout.leftMargin: 4
+                implicitWidth: statusPillRow.implicitWidth + 16
+                implicitHeight: 24
+                radius: 12
+                color: studio.overlayVisible
+                       ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14)
+                       : root.panel
+                border.width: 1
+                border.color: studio.overlayVisible
+                              ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.45)
+                              : root.line
+
+                Row {
+                    id: statusPillRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Rectangle {
+                        width: 7
+                        height: 7
+                        radius: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: studio.overlayVisible ? root.accent : root.muted
+                    }
+                    Label {
+                        objectName: "desktopStatus"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: studio.overlayVisible ? qsTr("On desktop") : qsTr("Desktop hidden")
+                        color: studio.overlayVisible ? root.ink : root.quiet
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                }
+            }
+            Item { Layout.fillWidth: true }
             StudioButton {
                 objectName: "importButton"
                 text: qsTr("Import")
@@ -2093,30 +2690,8 @@ ApplicationWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 22
-        spacing: 13
-
-        RowLayout {
-            Layout.fillWidth: true
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("Pet Studio")
-                color: root.ink
-                font.pixelSize: 31
-                font.weight: Font.DemiBold
-            }
-            Rectangle {
-                width: 7
-                height: 7
-                radius: 4
-                color: studio.overlayVisible ? root.accent : root.quiet
-            }
-            Label {
-                objectName: "desktopStatus"
-                text: studio.overlayVisible ? qsTr("On desktop") : qsTr("Desktop hidden")
-                color: root.quiet
-            }
-        }
+        anchors.margins: 20
+        spacing: 12
 
         RowLayout {
             Layout.fillWidth: true
@@ -2124,8 +2699,8 @@ ApplicationWindow {
             spacing: 14
 
             Rectangle {
-                Layout.preferredWidth: 225
-                Layout.minimumWidth: 184
+                Layout.preferredWidth: 228
+                Layout.minimumWidth: 188
                 Layout.fillHeight: true
                 color: root.panel
                 border.color: root.line
@@ -2134,19 +2709,42 @@ ApplicationWindow {
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 11
-                    spacing: 5
+                    spacing: 8
                     RowLayout {
                         Layout.fillWidth: true
+                        spacing: 6
                         Label {
                             Layout.fillWidth: true
                             text: qsTr("My pets")
                             color: root.ink
+                            font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
-                        Label { text: library.count.toLocaleString(Qt.locale(), 'f', 0); color: root.quiet }
-                        ToolButton {
+                        Rectangle {
+                            implicitWidth: Math.max(20, libraryCountLabel.implicitWidth + 10)
+                            implicitHeight: 18
+                            radius: 9
+                            color: root.stageColor
+                            border.width: 1
+                            border.color: root.line
+                            Label {
+                                id: libraryCountLabel
+                                anchors.centerIn: parent
+                                text: library.count.toLocaleString(Qt.locale(), 'f', 0)
+                                color: root.quiet
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                        StudioGhostButton {
+                            implicitWidth: 26
+                            implicitHeight: 26
+                            leftPadding: 0
+                            rightPadding: 0
+                            subtle: true
                             text: "↻"
-                            font.pixelSize: 20
+                            font.pixelSize: 14
+                            font.weight: Font.Medium
                             Accessible.name: qsTr("Refresh pet library")
                             ToolTip.visible: hovered
                             ToolTip.text: Accessible.name
@@ -2332,18 +2930,41 @@ ApplicationWindow {
                                 visible: studio.active.length > 0
                                 color: root.ink
                                 text: states.currentText
-                                padding: 5
-                                background: Rectangle { color: root.panel; radius: 5 }
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                leftPadding: 10
+                                rightPadding: 10
+                                topPadding: 4
+                                bottomPadding: 4
+                                background: Rectangle {
+                                    color: root.panel
+                                    border.color: root.line
+                                    radius: 6
+                                }
                             }
                         }
-                        Label {
+                        ColumnLayout {
                             anchors.centerIn: parent
-                            width: parent.width - 32
+                            width: Math.min(parent.width - 48, 410)
                             visible: studio.active.length === 0
-                            text: qsTr("Drop a pet bundle or sprite sheet here")
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.WordWrap
-                            color: root.ink
+                            spacing: 6
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Drop a pet bundle or sprite sheet here")
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                color: root.ink
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Supports .codex-pet folders, ZIP archives, and PNG/WebP sprite sheets")
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                color: root.muted
+                                font.pixelSize: 12
+                            }
                         }
                         DropArea {
                             id: importDrop
@@ -2384,7 +3005,8 @@ ApplicationWindow {
                                 }
                                 Label {
                                     visible: root.activePet !== null
-                                    text: qsTr("Local library")
+                                    text: root.activePet && root.activePet.external
+                                          ? qsTr("Codex library") : qsTr("Local library")
                                     color: root.quiet
                                     font.pixelSize: 11
                                 }
@@ -2403,11 +3025,12 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 text: qsTr("Test an animation")
                                 color: root.quiet
+                                opacity: studio.active.length > 0 ? 1 : 0.45
                             }
-                            ComboBox {
+                            StudioComboBox {
                                 id: states
                                 objectName: "motionSelect"
-                                Layout.preferredWidth: 135
+                                Layout.preferredWidth: 152
                                 enabled: studio.active.length > 0
                                 Accessible.name: qsTr("Animation preview")
                                 textRole: "label"

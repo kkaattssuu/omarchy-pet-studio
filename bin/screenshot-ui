@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Generate a full UI review gallery for Omarchy Pet Studio.
+#
+# Usage:
+#   bin/screenshot-ui [OUTPUT_DIR]
+#
+# The default output is docs/screenshots/ui-review. The script uses an isolated
+# XDG environment and a temporary fixture, so it does not touch your library,
+# preferences, hooks, or running pet. Set PET_STUDIO_APP to test a specific
+# binary; otherwise build/omarchy-pet-studio is used when present.
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+out="${1:-$root/docs/screenshots/ui-review}"
+app="${PET_STUDIO_APP:-$root/build/omarchy-pet-studio}"
+if [[ ! -x $app ]]; then
+    app="$(command -v omarchy-pet-studio || true)"
+fi
+[[ -x $app ]] || { echo "Build the app with bin/build first." >&2; exit 1; }
+
+real_home="$HOME"
+real_data="${XDG_DATA_HOME:-$real_home/.local/share}"
+library="$real_data/omarchy-pet-studio/omarchy-pet-studio/pets"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+stage_root="$(mktemp -d /tmp/pet-studio-ui.XXXXXX)"
+trap 'rm -rf -- "$stage_root"' EXIT
+
+make_fixture() {
+    local dir="$1"
+    mkdir -m 700 -p "$dir"/{data,config,runtime,state,home,bin,codex,claude}
+    for name in codex opencode claude gemini cursor-agent kilo pi qwen agy; do
+        printf '#!/bin/sh\nexit 0\n' > "$dir/bin/$name"
+        chmod +x "$dir/bin/$name"
+    done
+}
+
+use_fixture() {
+    local dir="$1"
+    export XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config"
+    export XDG_RUNTIME_DIR="$dir/runtime" XDG_STATE_HOME="$dir/state"
+    export HOME="$dir/home" CODEX_HOME="$dir/codex" CLAUDE_CONFIG_DIR="$dir/claude"
+    export PATH="$dir/bin:$PATH"
+}
+
+empty="$stage_root/empty"
+fixture="$stage_root/fixture"
+make_fixture "$empty"
+make_fixture "$fixture"
+
+have_pets=0
+if [[ -d $library ]]; then
+    mkdir -p "$fixture/data/omarchy-pet-studio/omarchy-pet-studio/pets"
+    while IFS= read -r source; do
+        cp -R -- "$source" "$fixture/data/omarchy-pet-studio/omarchy-pet-studio/pets/"
+        have_pets=1
+    done < <(find "$library" -mindepth 1 -maxdepth 1 -type d | sort | head -3)
+fi
+if (( have_pets )); then
+    active="$(find "$fixture/data/omarchy-pet-studio/omarchy-pet-studio/pets" \
+        -mindepth 1 -maxdepth 1 -type d | sort | head -1)"
+    mkdir -p "$fixture/config/omarchy-pet-studio"
+    printf '[General]\nactive=%s\n' "$active" \
+        > "$fixture/config/omarchy-pet-studio/omarchy-pet-studio.conf"
+    # A deterministic agent for the generation progress screenshots.
+    cat > "$fixture/bin/codex" <<'AGENT'
+#!/bin/sh
+sleep 2
+if [ -n "${PET_UI_GEN_FIXTURE:-}" ]; then
+    cp "$PET_UI_GEN_FIXTURE/pet.json" "$PET_UI_GEN_FIXTURE/spritesheet.png" .
+fi
+exit 0
+AGENT
+    chmod +x "$fixture/bin/codex"
+fi
+
+use_fixture "$fixture"
+"$app" hooks install --all >/dev/null 2>&1 || true
+
+shot() {
+    local name="$1" page="${2:-}" scroll="${3:-0}" dialog="${4:-}"
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+        "$app" screenshot-studio "$out/$name" "$page" "$scroll" "$dialog" >/dev/null
+}
+
+use_fixture "$empty"
+shot studio-empty.png "" 0 studio
+
+use_fixture "$fixture"
+shot studio-library.png "" 0 studio
+shot studio-import.png "" 0 import
+shot studio-generate.png "" 0 generate
+shot studio-delete.png "" 0 delete
+shot prefs-overview.png "" 0
+shot prefs-pet.png pet 0
+shot prefs-notifications.png notifications 0
+shot prefs-connections.png connections 0
+shot prefs-models.png models 0
+shot prefs-workflows-top.png workflows 0
+shot prefs-workflows-bottom.png workflows 999
+
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    "$app" screenshot-tray "$out/tray-full.png" >/dev/null
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    "$app" screenshot-pet "$out/pet-toast-composite.png" >/dev/null
+
+if (( have_pets )); then
+    PET_UI_GEN_FIXTURE="$active" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+        "$app" screenshot-generation "$out" >/dev/null
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+        "$app" screenshot-pet-states "$out" >/dev/null
+    if command -v magick >/dev/null; then
+        magick montage \
+            -label "Idle" "$out/pet-idle.png" \
+            -label "Working" "$out/pet-working.png" \
+            -label "Waiting" "$out/pet-waiting.png" \
+            -label "Failed" "$out/pet-failed.png" \
+            -label "Unread badge" "$out/pet-badge.png" \
+            -label "Listening" "$out/pet-listening.png" \
+            -background '#111713' -fill '#edf1ec' -font Adwaita-Sans \
+            -pointsize 15 -tile 3x2 -geometry 232x252+10+24 \
+            "$out/contact-pet-states.png"
+        magick montage \
+            -label "Needs input" "$out/toast-waiting.png" \
+            -label "Failed job" "$out/toast-job-failed.png" \
+            -label "CI passed" "$out/toast-ci-ready.png" \
+            -label "Outcome unknown" "$out/toast-unknown.png" \
+            -background '#111713' -fill '#edf1ec' -font Adwaita-Sans \
+            -pointsize 14 -tile 2x2 -geometry +14+16 \
+            "$out/contact-toasts.png"
+        magick montage "$out"/studio-library.png "$out"/studio-import.png \
+            "$out"/studio-generate.png "$out"/studio-delete.png \
+            -set label '%t' -background '#111713' -fill '#edf1ec' -font Adwaita-Sans \
+            -pointsize 16 -tile 2x2 -geometry 550x350+10+10 \
+            "$out/contact-studio-dialogs.png"
+        magick montage "$out"/prefs-overview.png "$out"/prefs-pet.png \
+            "$out"/prefs-notifications.png "$out"/prefs-connections.png \
+            "$out"/prefs-models.png "$out"/prefs-workflows-top.png \
+            -set label '%t' -background '#111713' -fill '#edf1ec' -font Adwaita-Sans \
+            -pointsize 16 -tile 3x2 -geometry 550x350+10+10 \
+            "$out/contact-preferences.png"
+    fi
+fi
+
+cat > "$out/INDEX.md" <<'INDEX'
+# Omarchy Pet Studio UI review
+
+Generated with `bin/screenshot-ui` from an isolated fixture environment.
+
+| File | Surface |
+| --- | --- |
+| `studio-empty.png` | Main window, empty library |
+| `studio-library.png` | Main window with pets and animation preview |
+| `studio-import.png` | Import dialog |
+| `studio-generate.png` | Generate a pet dialog |
+| `studio-delete.png` | Delete confirmation |
+| `generation-progress.png` | Generation in progress |
+| `generation-complete.png` | Generation complete |
+| `prefs-overview.png` | Preferences overview |
+| `prefs-pet.png` | Pet appearance |
+| `prefs-notifications.png` | Notifications |
+| `prefs-connections.png` | Agent connections |
+| `prefs-models.png` | Generation models |
+| `prefs-workflows-top.png` | Workflows, top |
+| `prefs-workflows-bottom.png` | Workflows, scrolled to hooks and theme pet |
+| `tray-full.png` | Activity tray with workflow sessions |
+| `tray-empty.png` | Empty activity tray |
+| `toast-waiting.png` | Waiting toast |
+| `toast-job-failed.png` | Failed job toast |
+| `toast-ci-ready.png` | CI ready toast |
+| `toast-unknown.png` | Remote outcome-unknown toast |
+| `pet-idle.png` | Idle pet |
+| `pet-working.png` | Working pet |
+| `pet-waiting.png` | Waiting pet with badge |
+| `pet-failed.png` | Failed pet with badge |
+| `pet-badge.png` | Unread badge |
+| `pet-listening.png` | Dictation listening cue |
+| `pet-toast-composite.png` | Pet and failed-job toast composite |
+| `contact-pet-states.png` | Contact sheet of pet states |
+| `contact-toasts.png` | Contact sheet of toast states |
+| `contact-studio-dialogs.png` | Contact sheet of main dialogs |
+| `contact-preferences.png` | Contact sheet of preferences pages |
+INDEX
+
+printf 'UI review gallery: %s\n' "$out"

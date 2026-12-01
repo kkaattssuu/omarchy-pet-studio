@@ -96,6 +96,11 @@ QString Hyprland::activeAddress()
     return activeWindow().value("address").toString();
 }
 
+QString Hyprland::activeWorkspace()
+{
+    return request("j/activeworkspace").object().value("name").toString();
+}
+
 QList<HyprWindow> Hyprland::clients()
 {
     QList<HyprWindow> result;

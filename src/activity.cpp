@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QSettings>
 #include <QStandardPaths>
 #include <algorithm>
 
@@ -14,6 +15,19 @@ constexpr int kMaxSessions = 64;
 constexpr qint64 kReadyLifetimeMs = 30 * 60 * 1000;
 constexpr qint64 kActiveLifetimeMs = 60 * 60 * 1000;
 constexpr int kTransientMs = 1300;
+
+bool systemDndActive()
+{
+    if (!QSettings().value("notifications/respectSystemDnd", true).toBool())
+        return false;
+    const auto state = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+    QFile file(QDir(state.isEmpty() ? QDir::homePath() + "/.local/state" : state)
+                   .filePath("omarchy/notifications/quiet.json"));
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const auto object = QJsonDocument::fromJson(file.read(64 * 1024)).object();
+    return object.value("dnd").toBool() || object.value("enabled").toBool();
+}
 
 QString nowText(qint64 updatedAt) {
     const qint64 seconds = qMax<qint64>(0, (QDateTime::currentMSecsSinceEpoch() - updatedAt) / 1000);
@@ -28,10 +42,12 @@ QString nowText(qint64 updatedAt) {
 int ActivitySession::priority() const
 {
     if (state == "waiting")
-        return 5;
+        return 6;
     if (state == "blocked")
-        return 4;
+        return 5;
     if (state == "ready")
+        return 4;
+    if (state == "unknown")
         return 3;
     if (state == "review")
         return 2;
@@ -44,10 +60,20 @@ QString ActivitySession::statusText() const
 {
     if (state == "waiting")
         return QStringLiteral("Needs input");
-    if (state == "blocked")
+    if (state == "blocked") {
+        if (kind == "job" || kind == "remote" || kind == "ci" || kind == "model")
+            return QStringLiteral("Failed");
         return QStringLiteral("Blocked");
-    if (state == "ready")
+    }
+    if (state == "ready") {
+        if (kind == "ci")
+            return QStringLiteral("Passed");
+        if (kind == "job" || kind == "remote")
+            return QStringLiteral("Done");
         return QStringLiteral("Ready");
+    }
+    if (state == "unknown")
+        return QStringLiteral("Unknown");
     if (state == "review")
         return QStringLiteral("Review");
     if (state == "running")
@@ -65,8 +91,17 @@ QVariantMap ActivitySession::toVariant() const
         {"detail", detail},
         {"state", state},
         {"status", statusText()},
+        {"kind", kind},
         {"turn", turn},
         {"window", window},
+        {"workspace", workspace},
+        {"branch", branch},
+        {"tmuxPane", tmuxPane},
+        {"herdrTab", herdrTab},
+        {"herdrPane", herdrPane},
+        {"url", url},
+        {"action", action},
+        {"exitCode", exitCode},
         {"pid", pid},
         {"unread", unread},
         {"external", external},
@@ -82,6 +117,9 @@ QJsonObject ActivitySession::toJson() const
     QJsonObject object{
         {"id", id}, {"agent", agent}, {"label", label}, {"project", project},
         {"detail", detail}, {"state", state}, {"turn", turn}, {"window", window},
+        {"kind", kind}, {"workspace", workspace}, {"branch", branch},
+        {"tmuxPane", tmuxPane}, {"herdrTab", herdrTab}, {"herdrPane", herdrPane},
+        {"url", url}, {"action", action}, {"exitCode", exitCode},
         {"pid", static_cast<double>(pid)}, {"unread", unread}, {"external", external},
         {"startedAt", static_cast<double>(startedAt)}, {"updatedAt", static_cast<double>(updatedAt)},
     };
@@ -99,6 +137,15 @@ ActivitySession ActivitySession::fromJson(const QJsonObject &object)
     session.state = object.value("state").toString("running");
     session.turn = object.value("turn").toString();
     session.window = object.value("window").toString();
+    session.kind = object.value("kind").toString(QStringLiteral("agent"));
+    session.workspace = object.value("workspace").toString();
+    session.branch = object.value("branch").toString();
+    session.tmuxPane = object.value("tmuxPane").toString();
+    session.herdrTab = object.value("herdrTab").toString();
+    session.herdrPane = object.value("herdrPane").toString();
+    session.url = object.value("url").toString();
+    session.action = object.value("action").toString();
+    session.exitCode = object.value("exitCode").toInt(-1);
     session.pid = static_cast<qint64>(object.value("pid").toDouble());
     session.unread = object.value("unread").toBool();
     session.external = object.value("external").toBool();
@@ -145,6 +192,8 @@ QString ActivityStore::stateForEvent(const QString &event)
         return "review";
     if (event == "working" || event == "resume" || event == "running")
         return "running";
+    if (event == "unknown" || event == "disconnected" || event == "unknown-outcome")
+        return "unknown";
     return {};
 }
 
@@ -266,6 +315,8 @@ bool ActivityStore::accept(const QJsonObject &event)
             session.detail = QStringLiteral("Turn finished");
         else if (state == "blocked")
             session.detail = QStringLiteral("Task failed");
+        else if (state == "unknown")
+            session.detail = QStringLiteral("Outcome unknown");
         else
             session.detail.clear();
     }
@@ -279,10 +330,38 @@ bool ActivityStore::accept(const QJsonObject &event)
         session.external = event.value("external").toBool();
     if (!turn.isEmpty())
         session.turn = turn;
+    const auto eventKind = event.value("kind").toString();
+    if (!eventKind.isEmpty())
+        session.kind = eventKind.left(24);
+    const auto workspace = event.value("workspace").toString();
+    if (!workspace.isEmpty())
+        session.workspace = workspace.left(32);
+    const auto branch = event.value("branch").toString();
+    if (!branch.isEmpty())
+        session.branch = branch.left(80);
+    const auto tmuxPane = event.value("tmuxPane").toString();
+    if (!tmuxPane.isEmpty())
+        session.tmuxPane = tmuxPane.left(64);
+    const auto herdrTab = event.value("herdrTab").toString();
+    if (!herdrTab.isEmpty())
+        session.herdrTab = herdrTab.left(64);
+    const auto herdrPane = event.value("herdrPane").toString();
+    if (!herdrPane.isEmpty())
+        session.herdrPane = herdrPane.left(64);
+    if (event.contains("url")) {
+        const auto url = event.value("url").toString();
+        if (url.startsWith("http://") || url.startsWith("https://"))
+            session.url = url.left(2048);
+    }
+    const auto action = event.value("action").toString();
+    if (!action.isEmpty())
+        session.action = action.left(64);
+    if (event.contains("exitCode"))
+        session.exitCode = event.value("exitCode").toInt(-1);
 
     session.state = state;
     session.updatedAt = QDateTime::currentMSecsSinceEpoch();
-    if (state == "ready" || state == "blocked") {
+    if (state == "ready" || state == "blocked" || state == "unknown") {
         session.unread = true;
     } else if (state == "waiting") {
         session.unread = true;
@@ -311,6 +390,8 @@ bool ActivityStore::accept(const QJsonObject &event)
         kind = "ready";
     else if (state == "blocked" && previousState != "blocked")
         kind = "blocked";
+    else if (state == "unknown" && previousState != "unknown")
+        kind = "unknown";
 
     emit changed();
     if (!kind.isEmpty())
@@ -324,7 +405,8 @@ void ActivityStore::prune()
     QList<QString> remove;
     for (auto it = sessionMap.cbegin(); it != sessionMap.cend(); ++it) {
         const auto age = now - it->updatedAt;
-        const auto limit = (it->state == "ready" || it->state == "blocked")
+        const auto limit = (it->state == "ready" || it->state == "blocked"
+                            || it->state == "unknown")
             ? kReadyLifetimeMs
             : kActiveLifetimeMs;
         if (it->updatedAt <= 0 || age > limit)
@@ -401,6 +483,8 @@ QString ActivityStore::animation() const
     if (!transientAnimation.isEmpty())
         return transientAnimation;
     const auto state = aggregateState();
+    if (state == "unknown")
+        return QStringLiteral("waiting");
     if (state == "waiting" || state == "review" || state == "running")
         return state;
     return {};
@@ -415,6 +499,8 @@ QString ActivityStore::statusText() const
         return QStringLiteral("Blocked");
     if (state == "ready")
         return QStringLiteral("Ready");
+    if (state == "unknown")
+        return QStringLiteral("Outcome unknown");
     if (state == "review")
         return QStringLiteral("Review");
     if (state == "running")
@@ -422,11 +508,49 @@ QString ActivityStore::statusText() const
     return QStringLiteral("Idle");
 }
 
+ActivitySession ActivityStore::topFocusTarget() const
+{
+    const auto ordered = orderedSessions();
+    for (const auto &session : ordered)
+        if (session.unread)
+            return session;
+    return ordered.isEmpty() ? ActivitySession() : ordered.first();
+}
+
+void ActivityStore::flash(const QString &animation)
+{
+    setTransientAnimation(animation);
+    emit changed();
+}
+
+void ActivityStore::cue(const QString &title, const QString &text, const QString &tint)
+{
+    cueTitle = title.left(80);
+    cueText = text.left(140);
+    cueTint = tint;
+    cueAt = QDateTime::currentMSecsSinceEpoch();
+    setTransientAnimation(QStringLiteral("jumping"));
+    emit changed();
+}
+
+void ActivityStore::setListening(bool value)
+{
+    if (isListening == value)
+        return;
+    isListening = value;
+    emit changed();
+}
+
 QJsonObject ActivityStore::activityJson() const
 {
     QJsonArray list;
     for (const auto &session : orderedSessions())
         list.append(QJsonObject::fromVariantMap(session.toVariant()));
+    QJsonObject cue;
+    if (cueAt > 0 && QDateTime::currentMSecsSinceEpoch() - cueAt < 4000) {
+        cue = {{"title", cueTitle}, {"text", cueText}, {"tint", cueTint},
+               {"at", static_cast<double>(cueAt)}};
+    }
     return {
         {"animation", animation()},
         {"state", legacyState()},
@@ -435,6 +559,9 @@ QJsonObject ActivityStore::activityJson() const
         {"sessions", list},
         {"unreadCount", unreadCount()},
         {"muted", isMuted},
+        {"dnd", systemDndActive()},
+        {"listening", isListening},
+        {"cue", cue},
     };
 }
 
@@ -471,7 +598,8 @@ bool ActivityStore::clearRead()
     const auto before = sessionMap.size();
     sessionMap.removeIf([](const auto &entry) {
         return !entry.value().unread
-            && (entry.value().state == "ready" || entry.value().state == "blocked");
+            && (entry.value().state == "ready" || entry.value().state == "blocked"
+                || entry.value().state == "unknown");
     });
     if (sessionMap.size() == before)
         return false;

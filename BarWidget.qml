@@ -20,6 +20,7 @@ Ui.BarWidget {
     readonly property bool active: unreadCount > 0 || aggregate === "running" || aggregate === "review"
     readonly property color statusColor: aggregate === "waiting" ? "#f59e0b"
                                        : aggregate === "blocked" ? "#ef4444"
+                                       : aggregate === "unknown" ? "#94a3b8"
                                        : aggregate === "ready" ? "#22c55e"
                                        : (root.bar ? root.bar.urgent : "#ffd60a")
     readonly property color badgeTextColor: aggregate === "blocked" ? "#ffffff" : "#111713"
@@ -28,9 +29,17 @@ Ui.BarWidget {
     function close() { details?.close() }
     function toggle() { details?.toggle() }
     function closeForPopoutSwitch() { details?.closeForPopoutSwitch() }
-    function refresh() {
-        if (!poll.running)
-            poll.running = true
+    readonly property string activityPath: Quickshell.statePath("omarchy-pet-studio/activity.json")
+
+    function refresh() { loadActivity() }
+
+    function loadActivity() {
+        try {
+            const parsed = JSON.parse(activityFile.text())
+            if (parsed && typeof parsed === "object")
+                root.activity = parsed
+        } catch (error) {
+        }
     }
 
     implicitWidth: button.implicitWidth
@@ -47,30 +56,23 @@ Ui.BarWidget {
             "pet-studio"].concat(args)
     }
 
-    Timer {
-        interval: 3000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: root.refresh()
+    FileView {
+        id: activityFile
+        path: root.activityPath
+        watchChanges: true
+        preload: true
+        onTextChanged: root.loadActivity()
+        onFileChanged: root.loadActivity()
+        Component.onCompleted: root.loadActivity()
     }
 
-    Process {
-        id: poll
-        running: false
-        command: root.command(["activity"])
-
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: {
-                try {
-                    const parsed = JSON.parse(text)
-                    if (parsed && typeof parsed === "object")
-                        root.activity = parsed
-                } catch (error) {
-                }
-            }
-        }
+    // A slow safety refresh covers writers that replace the file rather than
+    // update it, which some filesystems do not report as a change.
+    Timer {
+        interval: 30000
+        running: true
+        repeat: true
+        onTriggered: root.loadActivity()
     }
 
     Loader {

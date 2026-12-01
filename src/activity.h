@@ -17,9 +17,18 @@ struct ActivitySession {
     QString turn;
     QString window;
     QString state = QStringLiteral("running");
+    QString kind = QStringLiteral("agent");
+    QString workspace;
+    QString branch;
+    QString tmuxPane;
+    QString herdrTab;
+    QString herdrPane;
+    QString url;
+    QString action;
     qint64 pid = 0;
     qint64 startedAt = 0;
     qint64 updatedAt = 0;
+    int exitCode = -1;
     bool unread = false;
     bool external = false;
 
@@ -53,6 +62,11 @@ public:
     QString statusText() const;
     QJsonObject activityJson() const;
     QJsonObject stateJson() const;
+    ActivitySession topFocusTarget() const;
+    void flash(const QString &animation);
+    void cue(const QString &title, const QString &text, const QString &tint);
+    void setListening(bool value);
+    bool listening() const { return isListening; }
 
     bool markRead(const QString &id);
     bool dismiss(const QString &id);
@@ -74,6 +88,11 @@ private:
 
     QHash<QString, ActivitySession> sessionMap;
     bool isMuted = false;
+    bool isListening = false;
+    QString cueTitle;
+    QString cueText;
+    QString cueTint;
+    qint64 cueAt = 0;
     QString transientAnimation;
     QTimer transientTimer;
     QElapsedTimer clock;

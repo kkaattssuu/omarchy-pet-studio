@@ -423,3 +423,234 @@ QJsonObject Hooks::parseHookPayload(const QString &inputAgent, const QJsonObject
         {"pid", static_cast<double>(pid)},
     };
 }
+
+namespace {
+constexpr auto kShellBlockStart = "# >>> omarchy-pet-studio >>>";
+constexpr auto kShellBlockEnd = "# <<< omarchy-pet-studio <<<";
+
+QString dataHome()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+}
+
+QString bashrcPath()
+{
+    return qEnvironmentVariable("HOME", QDir::homePath()) + "/.bashrc";
+}
+
+QString shellScript()
+{
+    return QStringLiteral(R"BASH(# Omarchy Pet Studio long-command tracking (managed file).
+# Sourced from ~/.bashrc by `omarchy-pet-studio hooks install shell`.
+__pet_studio_enabled() {
+  case $- in *i*) ;; *) return 1 ;; esac
+  command -v omarchy-pet-studio >/dev/null 2>&1
+}
+__pet_studio_ignore() {
+  case "${1##*/}" in
+    nvim|vim|vi|nano|emacs|less|more|man|btop|htop|top|tmux|herdr|ssh|mosh|claude|codex|opencode|agy|pi|omarchy-pet-studio|pet-studio|watch|tail) return 0 ;;
+  esac
+  case "$1" in
+    *omarchy-pet-studio*) return 0 ;;
+  esac
+  return 1
+}
+__pet_studio_debug() {
+  [ -n "${COMP_LINE:-}" ] && return
+  case "$BASH_COMMAND" in
+    __pet_studio_*|PROMPT_COMMAND*) return ;;
+  esac
+  __pet_studio_start="${EPOCHREALTIME:-}"
+  __pet_studio_cmd="$BASH_COMMAND"
+}
+__pet_studio_prompt() {
+  local status=$?
+  local start="${__pet_studio_start:-}"
+  local cmd="${__pet_studio_cmd:-}"
+  __pet_studio_start=""
+  __pet_studio_cmd=""
+  [ -n "$start" ] && [ -n "$cmd" ] || return 0
+  local now="${EPOCHREALTIME:-}"
+  [ -n "$now" ] || return 0
+  local ms=$(( (${now/./} - ${start/./}) / 1000 ))
+  local min="${PET_STUDIO_MIN_SECONDS:-15}"
+  (( ms >= min * 1000 )) || return 0
+  __pet_studio_ignore "$cmd" && return 0
+  ( omarchy-pet-studio report --label "$cmd" --duration-ms "$ms" --exit "$status" \
+      --pid "$$" --project "${PWD##*/}" >/dev/null 2>&1 & )
+}
+if __pet_studio_enabled; then
+  case ";${PROMPT_COMMAND:-};" in
+    *";__pet_studio_prompt;"*) ;;
+    *) PROMPT_COMMAND="__pet_studio_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+  esac
+  trap '__pet_studio_debug' DEBUG
+fi
+)BASH");
+}
+
+QString omarchyEventScript(const QString &event)
+{
+    const auto app = shellQuote(appExecutable());
+    if (event == "post-update")
+        return QStringLiteral("#!/bin/sh\n# Managed by Omarchy Pet Studio\nexec %1 activity system:omarchy-update ready "
+                              "\"System update finished\"\n").arg(app);
+    if (event == "battery-low")
+        return QStringLiteral("#!/bin/sh\n# Managed by Omarchy Pet Studio\nexec %1 activity system:battery waiting "
+                              "\"Battery at ${1:-low}%\"\n").arg(app);
+    if (event == "theme-set")
+        return QStringLiteral("#!/bin/sh\n# Managed by Omarchy Pet Studio\nexec %1 omarchy-event theme-set \"$@\"\n")
+            .arg(app);
+    return {};
+}
+}
+
+QString Hooks::shellIntegrationPath()
+{
+    return dataHome() + "/omarchy-pet-studio/shell/pet-studio.bash";
+}
+
+bool Hooks::shellIntegrationInstalled()
+{
+    QFile file(bashrcPath());
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    return QString::fromUtf8(file.readAll()).contains(kShellBlockStart);
+}
+
+bool Hooks::installShellIntegration(QString *error)
+{
+    const auto scriptPath = shellIntegrationPath();
+    if (!QDir().mkpath(QFileInfo(scriptPath).absolutePath())) {
+        if (error)
+            *error = QStringLiteral("Could not create %1").arg(QFileInfo(scriptPath).absolutePath());
+        return false;
+    }
+    QSaveFile script(scriptPath);
+    if (!script.open(QIODevice::WriteOnly) || script.write(shellScript().toUtf8()) < 0 || !script.commit()) {
+        if (error)
+            *error = QStringLiteral("Could not write %1").arg(scriptPath);
+        return false;
+    }
+
+    const auto rcPath = bashrcPath();
+    QString content;
+    QFile rc(rcPath);
+    if (rc.exists()) {
+        if (!rc.open(QIODevice::ReadOnly)) {
+            if (error)
+                *error = QStringLiteral("Could not read %1").arg(rcPath);
+            return false;
+        }
+        content = QString::fromUtf8(rc.readAll());
+        if (!QFile::copy(rcPath, rcPath + ".before-pet-studio-" + stamp() + ".bak")) {
+            if (error)
+                *error = QStringLiteral("Could not back up %1").arg(rcPath);
+            return false;
+        }
+    }
+    const auto start = content.indexOf(kShellBlockStart);
+    if (start >= 0) {
+        const auto end = content.indexOf(kShellBlockEnd, start);
+        if (end >= 0)
+            content.remove(start, end + int(qstrlen(kShellBlockEnd)) - start);
+    }
+    if (!content.isEmpty() && !content.endsWith('\n'))
+        content += '\n';
+    content += QStringLiteral("%1\n[ -f %2 ] && . %2\n%3\n")
+                   .arg(QString::fromLatin1(kShellBlockStart), shellQuote(scriptPath),
+                        QString::fromLatin1(kShellBlockEnd));
+    QSaveFile file(rcPath);
+    if (!file.open(QIODevice::WriteOnly) || file.write(content.toUtf8()) < 0 || !file.commit()) {
+        if (error)
+            *error = QStringLiteral("Could not write %1").arg(rcPath);
+        return false;
+    }
+    return true;
+}
+
+bool Hooks::uninstallShellIntegration(QString *error)
+{
+    const auto rcPath = bashrcPath();
+    QFile rc(rcPath);
+    if (!rc.exists())
+        return true;
+    if (!rc.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("Could not read %1").arg(rcPath);
+        return false;
+    }
+    auto content = QString::fromUtf8(rc.readAll());
+    const auto start = content.indexOf(kShellBlockStart);
+    if (start >= 0) {
+        const auto end = content.indexOf(kShellBlockEnd, start);
+        if (end >= 0)
+            content.remove(start, end + int(qstrlen(kShellBlockEnd)) - start);
+        if (!QFile::copy(rcPath, rcPath + ".before-pet-studio-" + stamp() + ".bak")) {
+            if (error)
+                *error = QStringLiteral("Could not back up %1").arg(rcPath);
+            return false;
+        }
+        QSaveFile file(rcPath);
+        if (!file.open(QIODevice::WriteOnly) || file.write(content.toUtf8()) < 0 || !file.commit()) {
+            if (error)
+                *error = QStringLiteral("Could not write %1").arg(rcPath);
+            return false;
+        }
+    }
+    QFile::remove(shellIntegrationPath());
+    return true;
+}
+
+QStringList Hooks::omarchyHookEvents()
+{
+    return {QStringLiteral("post-update"), QStringLiteral("battery-low"), QStringLiteral("theme-set")};
+}
+
+QString Hooks::omarchyHookPath(const QString &event)
+{
+    return configHome() + "/omarchy/hooks/" + event + ".d/50-omarchy-pet-studio.sh";
+}
+
+bool Hooks::omarchyHookInstalled(const QString &event)
+{
+    return QFileInfo::exists(omarchyHookPath(event));
+}
+
+bool Hooks::installOmarchyHook(const QString &event, QString *error)
+{
+    const auto script = omarchyEventScript(event);
+    if (script.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("%1 is not a supported Omarchy hook.").arg(event);
+        return false;
+    }
+    const auto path = omarchyHookPath(event);
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
+        if (error)
+            *error = QStringLiteral("Could not create %1").arg(QFileInfo(path).absolutePath());
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(script.toUtf8()) < 0 || !file.commit()) {
+        if (error)
+            *error = QStringLiteral("Could not write %1").arg(path);
+        return false;
+    }
+    QFile::setPermissions(path, QFile::permissions(path) | QFileDevice::ExeOwner
+                                    | QFileDevice::ExeGroup | QFileDevice::ExeOther);
+    return true;
+}
+
+bool Hooks::uninstallOmarchyHook(const QString &event, QString *error)
+{
+    const auto path = omarchyHookPath(event);
+    if (!QFile::exists(path))
+        return true;
+    if (!QFile::remove(path)) {
+        if (error)
+            *error = QStringLiteral("Could not remove %1").arg(path);
+        return false;
+    }
+    return true;
+}

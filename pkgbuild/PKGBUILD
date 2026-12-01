@@ -1,5 +1,5 @@
 pkgname=omarchy-pet-studio
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Animated desktop pets for Omarchy and Hyprland'
 arch=('x86_64' 'aarch64')

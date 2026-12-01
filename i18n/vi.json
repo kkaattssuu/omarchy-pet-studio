@@ -4,10 +4,11 @@
   "studio": "Mở Pet Studio",
   "preferences": "Tùy chỉnh thú cưng",
   "error": "Không thể chạy Pet Studio.",
-  "activity": "Hoạt động tác nhân",
+  "activity": "Hoạt động",
   "noActivity": "Hiện chưa có hoạt động nào.",
   "mute": "Tắt thông báo",
   "unmute": "Bật thông báo",
   "clearRead": "Xóa mục đã đọc",
-  "unread": "chưa đọc"
+  "unread": "chưa đọc",
+  "dndOn": "Omarchy đang bật Không làm phiền"
 }

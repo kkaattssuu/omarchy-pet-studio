@@ -19,6 +19,29 @@ Item {
         return Qt.rgba(c.r, c.g, c.b, alpha)
     }
 
+    function displayDetail(data) {
+        const d = (data.detail || "").trim()
+        const p = (data.project || "").trim()
+        const b = (data.branch || "").trim()
+        const label = (data.label || "").trim()
+        let body = d.length > 0 ? d : (p.length > 0 ? p : (data.status || ""))
+        if (label.length > 0 && body.toLowerCase().startsWith(label.toLowerCase())) {
+            const rest = body.slice(label.length).replace(/^(\s*·\s*|\s+)/, "")
+            if (rest.length > 0)
+                body = rest.charAt(0).toUpperCase() + rest.slice(1)
+        }
+        if ((data.state || "") === "unknown")
+            body = body.replace(/\s*·\s*outcome unknown$/i, "")
+        if (p.length > 0 && body.toLowerCase().endsWith(" · " + p.toLowerCase())) {
+            const trimmed = body.slice(0, body.length - p.length - 3).trim()
+            if (trimmed.length > 0)
+                body = trimmed
+        }
+        if (b.length > 0)
+            body += "  ·  " + b
+        return body
+    }
+
     Keys.onEscapePressed: {
         if (tray && tray.trayOpen)
             tray.closeTray()
@@ -63,10 +86,23 @@ Item {
             }
 
             Text {
-                anchors.left: statusDot.right
-                anchors.leftMargin: 8
+                id: toastChevron
                 anchors.right: parent.right
                 anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: "›"
+                textFormat: Text.PlainText
+                font.pixelSize: 15
+                font.weight: Font.Medium
+                color: toastArea.containsMouse ? root.ink : root.muted
+                opacity: toastArea.containsMouse ? 0.95 : 0.6
+            }
+
+            Text {
+                anchors.left: statusDot.right
+                anchors.leftMargin: 8
+                anchors.right: toastChevron.left
+                anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
                 text: tray ? tray.bubbleTitle : ""
                 textFormat: Text.PlainText
@@ -107,7 +143,7 @@ Item {
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Agent activity")
+                        text: qsTr("Activity")
                         color: root.ink
                         font.pixelSize: 14
                         font.weight: Font.DemiBold
@@ -143,7 +179,7 @@ Item {
                     spacing: 4
 
                     Rectangle {
-                        visible: tray && (tray.hasReadSessions || tray.unreadCount > 0)
+                        visible: tray && tray.hasReadSessions
                         width: clearLabel.implicitWidth + 14
                         height: 24
                         radius: 6
@@ -220,7 +256,7 @@ Item {
                     readonly property bool isUnread: modelData.unread === true
                     readonly property bool hovered: rowArea.containsMouse || dismissArea.containsMouse
                     width: ListView.view.width
-                    height: 62
+                    height: 64
 
                     Rectangle {
                         anchors.fill: parent
@@ -250,7 +286,7 @@ Item {
                     MouseArea {
                         id: rowArea
                         anchors.fill: parent
-                        anchors.rightMargin: 30
+                        anchors.rightMargin: 32
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: tray.focusSession(row.modelData.id)
@@ -260,13 +296,13 @@ Item {
                         anchors.left: parent.left
                         anchors.leftMargin: row.isUnread ? 15 : 12
                         anchors.right: dismiss.left
-                        anchors.rightMargin: 6
+                        anchors.rightMargin: 8
                         anchors.top: parent.top
                         anchors.topMargin: 9
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: 9
 
-                        // Line 1: Agent · Project   [Status Pill] age
+                        // Line 1: Agent · Project   [WS N] [Status Pill] age
                         Item {
                             id: topLine
                             anchors.left: parent.left
@@ -278,7 +314,28 @@ Item {
                                 id: rightMeta
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
-                                spacing: 6
+                                spacing: 5
+
+                                Rectangle {
+                                    visible: (row.modelData.workspace || "").length > 0
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: wsLabel.implicitWidth + 8
+                                    height: 17
+                                    radius: 5
+                                    color: Qt.rgba(1, 1, 1, 0.04)
+                                    border.width: 1
+                                    border.color: root.line
+
+                                    Text {
+                                        id: wsLabel
+                                        anchors.centerIn: parent
+                                        text: qsTr("WS %1").arg(row.modelData.workspace || "")
+                                        textFormat: Text.PlainText
+                                        color: root.quiet
+                                        font.pixelSize: 10
+                                        font.weight: Font.Medium
+                                    }
+                                }
 
                                 Rectangle {
                                     anchors.verticalCenter: parent.verticalCenter
@@ -330,19 +387,19 @@ Item {
                                     color: root.ink
                                     font.pixelSize: 13
                                     font.weight: Font.DemiBold
-                                    width: Math.min(implicitWidth, parent.width - 14)
+                                    width: Math.min(implicitWidth, parent.width - 13)
                                     elide: Text.ElideRight
                                 }
 
                                 Text {
                                     visible: (row.modelData.project || "").length > 0
-                                             && parent.width - agentTitle.width - 20 > 34
+                                             && parent.width - agentTitle.width - 19 > 28
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: "· " + (row.modelData.project || "")
                                     textFormat: Text.PlainText
                                     color: root.muted
                                     font.pixelSize: 11
-                                    width: Math.max(0, parent.width - agentTitle.width - 20)
+                                    width: Math.max(0, parent.width - agentTitle.width - 19)
                                     elide: Text.ElideRight
                                 }
                             }
@@ -350,19 +407,23 @@ Item {
 
                         // Line 2: Clean readable detail
                         Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 13
+                            id: urlHint
+                            visible: (row.modelData.url || "").length > 0
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
-                            text: {
-                                const d = row.modelData.detail || ""
-                                const p = row.modelData.project || ""
-                                if (d.length > 0)
-                                    return d
-                                if (p.length > 0)
-                                    return p
-                                return row.modelData.status
-                            }
+                            text: "↗"
+                            textFormat: Text.PlainText
+                            color: row.hovered ? root.ink : root.muted
+                            font.pixelSize: 11
+                        }
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 13
+                            anchors.right: urlHint.visible ? urlHint.left : parent.right
+                            anchors.rightMargin: urlHint.visible ? 6 : 0
+                            anchors.bottom: parent.bottom
+                            text: root.displayDetail(row.modelData)
                             textFormat: Text.PlainText
                             color: row.isUnread ? root.quiet : root.muted
                             font.pixelSize: 12
@@ -418,7 +479,7 @@ Item {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: qsTr("Agent updates will appear here.")
+                        text: qsTr("Updates from agents, jobs, and workflows appear here.")
                         color: root.muted
                         font.pixelSize: 11
                     }
@@ -441,42 +502,66 @@ Item {
                     opacity: 0.75
                 }
 
-                Rectangle {
+                Row {
                     anchors.left: parent.left
                     anchors.bottom: parent.bottom
-                    width: muteRow.implicitWidth + 14
-                    height: 24
-                    radius: 6
-                    color: muteArea.containsMouse
-                           ? Qt.rgba(1, 1, 1, 0.08)
-                           : (tray && tray.muted ? root.tint("#f59e0b", 0.14) : "transparent")
+                    spacing: 6
 
-                    Row {
-                        id: muteRow
-                        anchors.centerIn: parent
-                        spacing: 5
-                        Rectangle {
-                            width: 6
-                            height: 6
-                            radius: 3
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: tray && tray.muted ? "#f59e0b" : root.muted
+                    Rectangle {
+                        width: muteRow.implicitWidth + 14
+                        height: 24
+                        radius: 6
+                        color: muteArea.containsMouse
+                               ? Qt.rgba(1, 1, 1, 0.08)
+                               : (tray && tray.muted ? root.tint("#f59e0b", 0.14) : "transparent")
+
+                        Row {
+                            id: muteRow
+                            anchors.centerIn: parent
+                            spacing: 5
+                            Rectangle {
+                                width: 6
+                                height: 6
+                                radius: 3
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: tray && tray.muted ? "#f59e0b" : root.muted
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: tray && tray.muted ? qsTr("Notifications muted") : qsTr("Mute notifications")
+                                color: tray && tray.muted ? "#f59e0b"
+                                     : muteArea.containsMouse ? root.ink : root.quiet
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                            }
                         }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: tray && tray.muted ? qsTr("Notifications muted") : qsTr("Mute notifications")
-                            color: tray && tray.muted ? "#f59e0b"
-                                 : muteArea.containsMouse ? root.ink : root.quiet
-                            font.pixelSize: 11
-                            font.weight: Font.Medium
+                        MouseArea {
+                            id: muteArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: tray.toggleMute()
                         }
                     }
-                    MouseArea {
-                        id: muteArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: tray.toggleMute()
+
+                    Rectangle {
+                        visible: tray && tray.systemDnd
+                        width: dndLabel.implicitWidth + 12
+                        height: 20
+                        radius: 5
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Qt.rgba(1, 1, 1, 0.05)
+                        border.width: 1
+                        border.color: root.line
+
+                        Text {
+                            id: dndLabel
+                            anchors.centerIn: parent
+                            text: qsTr("Omarchy DND")
+                            color: root.quiet
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                        }
                     }
                 }
 

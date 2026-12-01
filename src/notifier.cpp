@@ -8,15 +8,32 @@
 #include <QDBusInterface>
 #include <QDBusMessage>
 #include <QDBusReply>
+#include <QDir>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QVariantMap>
 
 namespace {
 constexpr const char *kService = "org.freedesktop.Notifications";
 constexpr const char *kPath = "/org/freedesktop/Notifications";
 constexpr const char *kInterface = "org.freedesktop.Notifications";
+
+bool systemDndActive()
+{
+    if (!QSettings().value("notifications/respectSystemDnd", true).toBool())
+        return false;
+    const auto state = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+    QFile file(QDir(state.isEmpty() ? QDir::homePath() + "/.local/state" : state)
+                   .filePath("omarchy/notifications/quiet.json"));
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const auto object = QJsonDocument::fromJson(file.read(64 * 1024)).object();
+    return object.value("dnd").toBool() || object.value("enabled").toBool();
+}
 
 QString soundPath(const QString &kind)
 {
@@ -60,6 +77,8 @@ bool DesktopNotifier::shouldSuppress(const QVariantMap &session, const QString &
 {
     if (!busReady || !store || store->muted())
         return true;
+    if (systemDndActive())
+        return true;
     QSettings settings;
     const int mode = settings.value("notifications/mode", 0).toInt();
     if (mode == 2)
@@ -69,6 +88,8 @@ bool DesktopNotifier::shouldSuppress(const QVariantMap &session, const QString &
     if (kind == "ready" && !settings.value("notifications/notifyReady", true).toBool())
         return true;
     if (kind == "blocked" && !settings.value("notifications/notifyBlocked", true).toBool())
+        return true;
+    if (kind == "unknown" && !settings.value("notifications/notifyUnknown", true).toBool())
         return true;
     if (session.value("external").toBool())
         return true;
@@ -96,9 +117,14 @@ void DesktopNotifier::notifySession(const QVariantMap &session, const QString &k
     auto label = session.value("label").toString();
     if (label.isEmpty())
         label = session.value("agent").toString();
-    const auto title = kind == "waiting" ? tr("%1 · Needs input").arg(label)
-                     : kind == "blocked" ? tr("%1 · Blocked").arg(label)
-                                         : tr("%1 · Ready").arg(label);
+    auto status = session.value("status").toString();
+    if (status.isEmpty()) {
+        status = kind == "waiting" ? tr("Needs input")
+               : kind == "blocked" ? tr("Blocked")
+               : kind == "unknown" ? tr("Unknown")
+                                   : tr("Ready");
+    }
+    const auto title = QStringLiteral("%1 · %2").arg(label, status);
     QVariantMap hints{
         {"desktop-entry", "omarchy-pet-studio"},
         {"category", "im.received"},

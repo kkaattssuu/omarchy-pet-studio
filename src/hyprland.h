@@ -22,6 +22,7 @@ public:
     static QPointF cursorPosition(QPointF fallback = {});
     static QJsonObject activeWindow();
     static QString activeAddress();
+    static QString activeWorkspace();
     static QList<HyprWindow> clients();
     static bool focusWindow(const QString &address);
     static HyprWindow resolveWindow(qint64 pid);

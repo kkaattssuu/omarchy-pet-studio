@@ -4,10 +4,11 @@
   "studio": "Open Pet Studio",
   "preferences": "Pet preferences",
   "error": "Could not run Pet Studio.",
-  "activity": "Agent activity",
-  "noActivity": "No agent activity right now.",
+  "activity": "Activity",
+  "noActivity": "No activity right now.",
   "mute": "Mute notifications",
   "unmute": "Unmute notifications",
   "clearRead": "Clear read",
-  "unread": "unread"
+  "unread": "unread",
+  "dndOn": "Omarchy Do Not Disturb is on"
 }
