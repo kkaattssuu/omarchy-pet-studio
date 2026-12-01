@@ -17,6 +17,8 @@ build/omarchy-pet-studio
 
 Run `bin/install` to build and install the Arch package. Open **Omarchy Pet Studio** from the app launcher. Select a pet in **My pets** to use the animation preview or show it on the desktop. **Ctrl+I** opens import, **Ctrl+N** opens generation, **Ctrl+,** opens preferences, and **Ctrl+Q** closes the studio.
 
+[![Omarchy Pet Studio window with pet library and animation preview](docs/screenshots/studio.png)](docs/screenshots/studio.png)
+
 ## Omarchy shell plugin
 
 Clone the repository and run `bin/install-plugin` from the checkout to build and install the companion app and shell plugin for your user. The script installs the CLI, icon, and launcher entry, validates the plugin, and enables **Pet Studio** in the Omarchy bar. Click the paw to show or hide your selected pet, open the studio, or open preferences.
@@ -62,19 +64,20 @@ rm -f -- ~/.local/bin/omarchy-pet-studio \
 
 Use the package manager to remove an Arch package install. Both removal paths preserve your pet library and preferences. If you opted into agent hooks, remove the Pet Studio command entries from Codex's `hooks.json` and the `omarchy-pet-studio-activity` plugin directory from OpenCode's configuration to disconnect them.
 
-Run `bin/test` after building. The test suite also uses Python, Node.js, and `jq`.
+Run `bin/test` after building. The test suite also uses Python, Node.js, and `jq`. Run `bin/screenshot-ui` to generate a full UI review gallery in `docs/screenshots/ui-review` using an isolated fixture.
 
 ## Desktop pet preferences
 
 Open preferences from the **Preferences** header button, with **Ctrl+,**, or by running `omarchy-pet-studio open --preferences`. The overview shows your current settings. Open a category to make changes, then select **All preferences** to return to the overview. Changes save as you make them.
 
-- [**Pet appearance**](docs/screenshots/pet-appearance.png) controls pet size, screen position, and reduced motion. **Reset** restores the default size of 144 px. Choose a screen corner and select **Move**, or drag the pet to a custom position. Right-click the desktop pet to hide it.
-- [**Notifications**](docs/screenshots/agent-notifications.png) controls when desktop notifications appear, which events trigger them, the pet badge and bubble, sound, and tracking while the pet is hidden.
+- [**Pet appearance**](docs/screenshots/pet-appearance.png) controls pet size (default 144 px, with **Reset** when changed), screen position, following the active monitor, hover behavior (**Normal**, **Fade**, or **Dodge**), reduced motion, and automatic hiding during fullscreen windows, screen recording, and screenshot selection. Choose a screen corner and select **Move**, or drag the pet to a custom position. Right-click the desktop pet to hide it.
+- [**Notifications**](docs/screenshots/agent-notifications.png) controls when desktop notifications appear, **Respect Omarchy Do Not Disturb**, which events trigger them (including **Outcome unknown**), the pet badge and bubble, sound, and tracking while the pet is hidden.
 - [**Agent connections**](docs/screenshots/agent-connections.png) shows the Omarchy default agent, lets you connect supported CLI agents, and controls desktop-app watching for apps like T3 Code.
 - [**Generation models**](docs/screenshots/generation-models.png) lets you choose or enter a model per supported agent. **Reset** restores the agent’s default. Changes stay in sync with the **Generate a pet** dialog.
-- To use a global keybinding, bind `omarchy-pet-studio toggle` in Hyprland. The plugin does not assign a key combination.
+- [**Workflows**](docs/screenshots/workflows.png) covers long terminal command tracking, local model setup and agent quota watching, quiet cues (visual-only reminders and dictation listening cue), and Omarchy hooks (`post-update`, `battery-low`, `theme-set` with per-theme pet pairing).
+- To use a global keybinding, bind `omarchy-pet-studio toggle` in Hyprland. The plugin does not assign a key combination. Bind `omarchy-pet-studio focus --next` to jump to the most urgent unread session.
 
-[![Desktop pet preferences overview with four settings categories](docs/screenshots/preferences.png)](docs/screenshots/preferences.png)
+[![Desktop pet preferences overview with five settings categories and live summaries](docs/screenshots/preferences.png)](docs/screenshots/preferences.png)
 
 The [ChatGPT Pets guide](https://learn.chatgpt.com/docs/pets) documents desktop pet selection, show and hide, size and reset, draggable placement, a customizable global shortcut, and OS-level reduced motion. ChatGPT also provides Mini, Quick Chat and a thread activity tray. Pet Studio supports dragging within the current display, corner presets, and a local motion switch, with the bar panel as its desktop control.
 
@@ -91,7 +94,7 @@ Imported pets live in `${XDG_DATA_HOME:-~/.local/share}/omarchy-pet-studio/omarc
 
 Describe an original pet, optionally attach a reference image (via **Attach image…** or drag-and-drop; use **Change** or **✕** once attached), pick a detected **Agent** and **Model** under **Generation engine**, and click **Generate pet** (or press **Ctrl+Enter**). When a reference image is attached, the text description is optional. Studio checks PATH, common user bin directories, and installed mise tools when the dialog opens, and **↻ Refresh** scans again. Any model you choose or type is saved automatically per agent (with **Reset** to return to the agent’s default), stays synced with **Preferences**, and can also be overridden with `--model` on the CLI. The selected agent needs a configured model and permission to create files in the temporary workspace. Studio stages a zero-dependency pixel-art helper and quality validator (`petkit.py`) into the temporary workspace so every agent can render consistent 48 × 52 pixel art scaled 4× to 1536 × 1872 without installing Python packages. When you attach a reference image (PNG, JPEG, WebP, or GIF), Studio stages a copy inside the temporary workspace and attaches it natively for CLIs that support image flags (Codex, OpenCode, Kilo Code, and Pi) while also referencing it in the prompt for all agents. The studio checks dimensions, transparency, and populated frames before saving the pet. Artwork and motion quality depend on the agent and model. Codex uses workspace-write sandboxing. OpenCode runs with `--auto` and `--archived`. Claude Code receives scoped tool permissions (`Read,Write,Edit,Bash`) with edit approval. Other adapters use their native headless flags and configured tool permissions. Detection confirms that the executable exists. Authentication, model access, and rendering tools are checked by the agent when you run it.
 
-[![Generate a pet dialog with prompt input, attached reference image, and inline Agent and Model pickers](docs/screenshots/generate-pet.png)](docs/screenshots/generate-pet.png)
+[![Generate a pet dialog with prompt input, reference image drop zone, and inline Agent and Model pickers](docs/screenshots/generate-pet.png)](docs/screenshots/generate-pet.png)
 
 During generation, Studio shows elapsed time, the last observed activity, and when the manifest and sprite sheet appear. Open **View agent output** to inspect recent CLI output. **Hide progress** keeps the job running. Reopen it from **Generation progress** in the header or with **Ctrl+N**.
 
@@ -130,18 +133,18 @@ Pet Studio now tracks agent turns the way ChatGPT's desktop pet does. A small ba
 
 - **Omarchy-first setup** reads `~/.config/omarchy/defaults/agent` (with `local` mapped to Pi) and shows it in **Preferences → Agent connections**. **Connect** installs the hook for that agent in one click, with a timestamped backup of any files it changes.
 - **OpenCode, Codex, and Claude Code** hooks report turn start, approval/input requests, completion, errors, and interruptions. **Antigravity** and **Cursor Agent** are detected automatically through their desktop notifications. OpenCode uses the bundled local plugin; the Claude and Codex installers merge into their normal hook configuration and preserve existing hooks.
-- **The pet shows the state** with a color-coded unread badge and a one-line, four-second toast that matches the studio panel. Click the toast to jump to the agent, or click the badge to see unread sessions and their details in the **Activity tray**. The badge stays after the toast disappears. See the [live toast](docs/screenshots/short-toast-live/01-toast-visible.png) and the [badge after timeout](docs/screenshots/short-toast-live/03-toast-expired.png).
-- **Native Omarchy notifications** use the shell theme and request a four-second timeout for **Needs input**, **Ready**, and **Blocked**. Omarchy shows them for at least five seconds. Expiry leaves the session unread in the activity list. Notifications support click-to-focus, focus suppression in **Only when window is unfocused** mode, and optional sound.
+- **The pet shows the state** with a color-coded unread badge and a dynamic clickable toast that matches the studio **Activity** tray. Click the toast (marked with a `›` jump cue) to focus the agent, terminal, or URL, or click the badge to open the **Activity** tray (with `WS N` workspace badges, `↗` browser-open indicators, and an **Omarchy DND** status indicator). The badge stays after the toast disappears. See the [live toast](docs/screenshots/short-toast-live/01-toast-visible.png) and the [badge after timeout](docs/screenshots/short-toast-live/03-toast-expired.png).
+- **Native Omarchy notifications** use the shell theme and request a four-second timeout for kind-aware statuses (**Needs input**, **Failed**, **Blocked**, **Passed**, **Done**, **Ready**, and **Unknown**). Omarchy shows them for at least five seconds. Expiry leaves the session unread in the activity list. Notifications support click-to-focus, focus suppression in **Only when window is unfocused** mode, and optional sound.
 - **Desktop agent apps are read-only**: the service watches the existing `systemd-inhibit` entry for T3 Code's "Agents are working" lock and Omarchy's `~/.local/state/omarchy/notifications/{live,history}.json`. It does not modify T3 Code, Hermes, Orca, Cursor, or any other app.
-- **Notifications** supports **Only when window is unfocused**, **Always**, and **Off**. The bar widget shows a live status dot and an **Agent activity** list in its panel.
+- **Notifications** supports **Only when window is unfocused**, **Always**, and **Off**, plus **Respect Omarchy Do Not Disturb** (`quiet.json`). The bar widget shows a live status dot and an **Activity** list in its panel.
 
 ![Notification settings in Desktop pet preferences](docs/screenshots/agent-notifications.png)
 
 | Desktop pet badge and short toast | Activity tray |
 | --- | --- |
-| [![Desktop pet with an unread badge and a one-line Ready toast](docs/screenshots/pet-notifications.png)](docs/screenshots/pet-notifications.png) | [![Agent activity tray with needs input, blocked, ready, and running rows](docs/screenshots/activity-tray.png)](docs/screenshots/activity-tray.png) |
+| [![Desktop pet with unread badge and clickable failed-job toast](docs/screenshots/pet-notifications.png)](docs/screenshots/pet-notifications.png) | [![Activity tray showing Failed, Unknown, Passed, and Ready workflow rows with workspace chips and Omarchy DND status](docs/screenshots/activity-tray.png)](docs/screenshots/activity-tray.png) |
 
-The activity service records only a session id, agent name, project folder basename, state, short status, and (when available) the window/PID used for click-to-focus. It does not collect prompts, transcripts, file contents, or command output. Run `bin/install-agent-hooks` to connect Codex, OpenCode, and Claude Code from the CLI, or use **Connect** in Preferences. The daemon starts automatically on the first hook event or when the pet is shown.
+The activity service records only a session id, agent name, project folder basename, state, short status, and (when available) the window/PID, workspace, branch, and terminal pane used for click-to-focus. It does not collect prompts, transcripts, file contents, or command output. Run `bin/install-agent-hooks` to connect Codex, OpenCode, and Claude Code from the CLI, or use **Connect** in Preferences. The daemon starts automatically on the first hook event or when the pet is shown.
 
 ```sh
 omarchy-pet-studio hooks status
@@ -152,6 +155,37 @@ omarchy-pet-studio focus codex:SESSION       # focus the window and mark it read
 omarchy-pet-studio dismiss codex:SESSION
 omarchy-pet-studio mute toggle
 omarchy-pet-studio stop                     # stop the pet and the activity service
+```
+
+## Workflows
+
+Workflow tracking extends the same activity pipeline to work that starts in a terminal and finishes later. The pet earns its place when an outcome makes you want to come back, not on every workspace switch.
+
+- **Builds and tests.** Wrap a command with `omarchy-pet-studio run -- bin/test`, `--label`, `--min-seconds`, `--project`, and `--url`. It reports `running`, then kind-aware **Done**/**Passed** or **Failed**, and exits with the child's exact status. Clicking the toast or badge focuses the terminal window, switches to the stored Tmux pane (`tmux select-pane`) or Herdr pane, and marks the session read.
+- **Long commands without wrapping.** `omarchy-pet-studio hooks install shell` writes `pet-studio.bash` and adds a managed, backed-up block to `~/.bashrc`. Interactive commands longer than `PET_STUDIO_MIN_SECONDS` (default 15 seconds) report through `omarchy-pet-studio report`. TUIs and agent CLIs are skipped. `hooks uninstall shell` removes the block.
+- **CI.** `omarchy-pet-studio watch-ci --pr 42` or `--run 123456` uses `gh` to watch a run, reports success or failure, and attaches the run URL. Clicking the session opens it in your default browser.
+- **Transfers and remote jobs.** `run --remote` (auto-detected for `ssh`, `rsync`, `scp`, `rclone`, `restic`, and `borg`) maps a dropped connection or exit `255` to **Outcome unknown** (displayed as a compact slate **Unknown** badge and toast with `Connection dropped` detail) instead of a false failure. A later `activity SESSION complete` resolves it.
+- **Local models and quotas.** The service watches `~/.local/state/omarchy/agent-local/status.json` and `agents/usage/*.json`. It reports model readiness, setup errors, and one deduplicated account near-limit warning per cooldown. Quota sessions open Omarchy's Agents panel.
+- **Capture etiquette.** The pet hides automatically during fullscreen windows, `omarchy-screenrecord`, and screenshot selection, then returns. **Preferences → Pet appearance** also covers hover fade or dodge and following the active monitor, while **Preferences → Notifications** covers respecting Omarchy Do Not Disturb.
+- **Omarchy hooks and quiet cues.** `hooks install omarchy` adds `post-update`, `battery-low`, and `theme-set` hooks. Theme changes can swap to a paired pet per theme. Reminders produce a visual-only pet cue, and an optional dictation listening cue (a soft radial halo and compact equalizer pill) appears while a configured dictation backend is recording.
+
+[![Workflows preferences covering background work, quiet cues, and Omarchy hooks](docs/screenshots/workflows.png)](docs/screenshots/workflows.png)
+
+| Workflow toast states | Desktop pet states |
+| --- | --- |
+| [![Toast states for Needs input, Failed job, CI passed, and Outcome unknown](docs/screenshots/workflow-toasts.png)](docs/screenshots/workflow-toasts.png) | [![Desktop pet states for Idle, Working, Waiting, Failed, Unread badge, and Listening](docs/screenshots/pet-states.png)](docs/screenshots/pet-states.png) |
+
+```sh
+omarchy-pet-studio run --label tests --min-seconds 5 -- bin/test --unit
+omarchy-pet-studio run --remote --label backup -- rsync -a ~/work remote:backup/
+omarchy-pet-studio report --label build --duration-ms 42000 --exit 0
+omarchy-pet-studio watch-ci --pr 42
+omarchy-pet-studio focus --next
+omarchy-pet-studio hooks install shell
+omarchy-pet-studio hooks install omarchy
+omarchy-pet-studio theme set ~/.local/share/omarchy-pet-studio/omarchy-pet-studio/pets/PET_ID
+omarchy-pet-studio theme show
+omarchy-pet-studio dictation start
 ```
 
 ## CLI
@@ -176,14 +210,22 @@ omarchy-pet-studio wave
 omarchy-pet-studio stop
 omarchy-pet-studio hooks status --json
 omarchy-pet-studio hooks install --all
+omarchy-pet-studio hooks install shell
+omarchy-pet-studio hooks install omarchy
 omarchy-pet-studio hooks uninstall claude
 omarchy-pet-studio activity
-omarchy-pet-studio activity build waiting "Waiting for approval"
+omarchy-pet-studio activity build waiting "Waiting for approval" --kind job --workspace 3
+omarchy-pet-studio run --label tests --min-seconds 5 -- bin/test --unit
+omarchy-pet-studio report --label build --duration-ms 42000 --exit 0
+omarchy-pet-studio watch-ci --run 123456
 omarchy-pet-studio focus codex:SESSION
+omarchy-pet-studio focus --next
 omarchy-pet-studio dismiss codex:SESSION
 omarchy-pet-studio mark-read codex:SESSION
 omarchy-pet-studio clear-read
 omarchy-pet-studio mute toggle
+omarchy-pet-studio dictation toggle
+omarchy-pet-studio theme show
 ```
 
 Run `overlay` in its own terminal or in the background. State names are `idle`, `running-right`, `running-left`, `waving`, `jumping`, `failed`, `waiting`, `running`, and `review`. Agents can set the state by calling the CLI.
